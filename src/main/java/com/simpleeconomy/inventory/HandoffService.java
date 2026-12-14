@@ -159,7 +159,7 @@ public final class HandoffService {
                 markers.put(marker.handoffId(), marker);
             }
         }
-        Predicate<UUID> notInFlight = id -> !id.equals(inFlight.get(account));
+        Predicate<UUID> notInFlight = id -> !id.equals(busy) && !id.equals(inFlight.get(account));
         return writeRetrying("handoff.recover", tx -> recoverTx(tx, account, markers, notInFlight))
                 .handleAsync((checked, error) -> {
                     if (error != null) {

@@ -20,6 +20,7 @@ import java.time.ZonedDateTime;
 import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -27,11 +28,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class Ledger {
+
+    private static final Set<TransactionType> CAP_EXEMPT = EnumSet.of(TransactionType.COINFLIP_PAYOUT,
+            TransactionType.COINFLIP_REFUND, TransactionType.BUY_ORDER_REFUND);
 
     private final Supplier<EconomyConfig> config;
     private final EconomyCache cache;
@@ -64,7 +69,7 @@ public final class Ledger {
                     : new PostResult.Rejected(Status.IDEMPOTENCY_CONFLICT, Optional.empty());
         }
 
-        long maxBalance = config.get().accounts().maxBalance();
+        long maxBalance = capExempt(request.type(), merged) ? Long.MAX_VALUE : config.get().accounts().maxBalance();
         Map<UUID, AccountRow> before = new LinkedHashMap<>();
         Map<UUID, Long> after = new LinkedHashMap<>();
         for (Map.Entry<UUID, Long> posting : merged.entrySet()) {
@@ -230,6 +235,11 @@ public final class Ledger {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static boolean capExempt(TransactionType type, Map<UUID, Long> merged) {
+        return CAP_EXEMPT.contains(type) && merged.entrySet().stream()
+                .allMatch(posting -> posting.getValue() > 0 || posting.getKey().equals(SystemAccounts.ESCROW));
     }
 
     private static Map<UUID, Long> merge(LedgerRequest request) {

@@ -275,6 +275,78 @@ class EconomyServiceTest {
     }
 
     @Test
+    void escrowReturnsAndCoinflipPayoutsIgnoreBalanceCap() throws StorageException {
+        config.set(withAccounts(0, 1_000, 100));
+        join(economy.adminAdd(Optional.empty(), ALICE, 1_000, UUID.randomUUID()));
+        join(economy.adminAdd(Optional.empty(), BOB, 1_000, UUID.randomUUID()));
+        assertCommitted(post(TransactionType.COINFLIP_ESCROW, "c:1:creator", new Posting(ALICE, -300), new Posting(SystemAccounts.ESCROW, 300)));
+        assertCommitted(post(TransactionType.COINFLIP_ESCROW, "c:1:acceptor", new Posting(BOB, -300), new Posting(SystemAccounts.ESCROW, 300)));
+        assertCommitted(post(TransactionType.COINFLIP_ESCROW, "c:2:creator", new Posting(BOB, -200), new Posting(SystemAccounts.ESCROW, 200)));
+        assertCommitted(post(TransactionType.BUY_ORDER_ESCROW, "o:1", new Posting(BOB, -100), new Posting(SystemAccounts.ESCROW, 100)));
+        join(economy.adminAdd(Optional.empty(), ALICE, 300, UUID.randomUUID()));
+        join(economy.adminAdd(Optional.empty(), BOB, 600, UUID.randomUUID()));
+
+        assertCommitted(post(TransactionType.COINFLIP_PAYOUT, "c:1:payout", new Posting(SystemAccounts.ESCROW, -600),
+                new Posting(ALICE, 590), new Posting(SystemAccounts.SINK, 10)));
+        assertCommitted(post(TransactionType.COINFLIP_REFUND, "c:2:refund", new Posting(SystemAccounts.ESCROW, -200), new Posting(BOB, 200)));
+        assertCommitted(post(TransactionType.BUY_ORDER_REFUND, "o:1:refund", new Posting(SystemAccounts.ESCROW, -100), new Posting(BOB, 100)));
+        assertEquals(1_590, economy.getBalance(ALICE));
+        assertEquals(1_300, economy.getBalance(BOB));
+        assertEquals(0, economy.cache().systemBalance(SystemAccounts.ESCROW));
+    }
+
+    @Test
+    void capExemptionRequiresEscrowAsOnlyDebitAndAnExemptType() throws StorageException {
+        config.set(withAccounts(0, 1_000, 100));
+        join(economy.adminAdd(Optional.empty(), ALICE, 1_000, UUID.randomUUID()));
+        join(economy.adminAdd(Optional.empty(), BOB, 500, UUID.randomUUID()));
+        assertEquals(new PostResult.Rejected(Status.LIMIT_EXCEEDED, Optional.of(ALICE)),
+                post(TransactionType.COINFLIP_PAYOUT, "mint:payout", new Posting(SystemAccounts.MINT, -5), new Posting(ALICE, 5)));
+        assertEquals(new PostResult.Rejected(Status.LIMIT_EXCEEDED, Optional.of(ALICE)),
+                post(TransactionType.COINFLIP_REFUND, "player:refund", new Posting(BOB, -5), new Posting(ALICE, 5)));
+        assertCommitted(post(TransactionType.BUY_ORDER_ESCROW, "o:2", new Posting(BOB, -50), new Posting(SystemAccounts.ESCROW, 50)));
+        assertEquals(new PostResult.Rejected(Status.LIMIT_EXCEEDED, Optional.of(ALICE)),
+                post(TransactionType.BUY_ORDER_FILL, "o:2:fill", new Posting(SystemAccounts.ESCROW, -50), new Posting(ALICE, 50)));
+        assertCommitted(post(TransactionType.BUY_ORDER_REFUND, "o:2:refund", new Posting(SystemAccounts.ESCROW, -50), new Posting(BOB, 50)));
+        assertEquals(Status.LIMIT_EXCEEDED, join(economy.transfer(BOB, ALICE, 1, "r", "t")).status());
+        assertEquals(1_000, economy.getBalance(ALICE));
+    }
+
+    @Test
+    void balancesAboveCapCanStillBeDebited() {
+        join(economy.adminAdd(Optional.empty(), ALICE, 5_000, UUID.randomUUID()));
+        join(economy.adminAdd(Optional.empty(), BOB, 100, UUID.randomUUID()));
+        config.set(withAccounts(0, 1_000, 100));
+        assertEquals(Status.SUCCESS, join(economy.withdraw(ALICE, 100, "r", "w")).status());
+        assertEquals(Status.SUCCESS, join(economy.pay(ALICE, BOB, 100, UUID.randomUUID())).status());
+        assertEquals(Status.SUCCESS, join(economy.adminRemove(Optional.empty(), ALICE, 100, UUID.randomUUID())).status());
+        assertEquals(Status.LIMIT_EXCEEDED, join(economy.deposit(ALICE, 1, "r", "d")).status());
+        assertEquals(4_700, economy.getBalance(ALICE));
+    }
+
+    @Test
+    void exemptPayoutStillRejectsLongOverflowWithoutWriting() throws StorageException {
+        config.set(withAccounts(0, Long.MAX_VALUE, 100));
+        PostResult overflow = db.writeBlocking("overflow", tx -> {
+            economy.ledger().post(tx, request(TransactionType.ADMIN_ADD, "max:alice",
+                    new Posting(SystemAccounts.MINT, -Long.MAX_VALUE), new Posting(ALICE, Long.MAX_VALUE)));
+            economy.ledger().post(tx, request(TransactionType.ADMIN_ADD, "max:bob",
+                    new Posting(SystemAccounts.MINT, -1), new Posting(BOB, 1)));
+            economy.ledger().post(tx, request(TransactionType.COINFLIP_ESCROW, "max:escrow",
+                    new Posting(BOB, -1), new Posting(SystemAccounts.ESCROW, 1)));
+            long escrowBefore = economy.ledger().balance(tx, SystemAccounts.ESCROW);
+            PostResult result = economy.ledger().post(tx, request(TransactionType.COINFLIP_PAYOUT, "max:payout",
+                    new Posting(SystemAccounts.ESCROW, -1), new Posting(ALICE, 1)));
+            assertEquals(escrowBefore, economy.ledger().balance(tx, SystemAccounts.ESCROW));
+            assertEquals(Long.MAX_VALUE, economy.ledger().balance(tx, ALICE));
+            tx.setRollbackOnly();
+            return result;
+        });
+        assertEquals(new PostResult.Rejected(Status.LIMIT_EXCEEDED, Optional.of(ALICE)), overflow);
+        assertEquals(0L, count("SELECT COUNT(*) FROM ledger_tx"));
+    }
+
+    @Test
     void leaderboardOrdersByBalanceThenAccountIdAndExcludesSystem() {
         join(economy.deposit(CAROL, 300, "r", "c"));
         join(economy.deposit(BOB, 500, "r", "b"));
@@ -443,6 +515,24 @@ class EconomyServiceTest {
             tx.connection().createStatement().executeUpdate("DELETE FROM ledger_entry");
             return null;
         }));
+    }
+
+    private PostResult post(TransactionType type, String key, Posting... postings) throws StorageException {
+        return db.writeBlocking("post", tx -> {
+            PostResult result = economy.ledger().post(tx, request(type, key, postings));
+            if (result instanceof PostResult.Rejected) {
+                tx.setRollbackOnly();
+            }
+            return result;
+        });
+    }
+
+    private static LedgerRequest request(TransactionType type, String key, Posting... postings) {
+        return new LedgerRequest(type, key, "test", Optional.empty(), List.of(postings));
+    }
+
+    private static void assertCommitted(PostResult result) {
+        assertTrue(result instanceof PostResult.Committed, result.toString());
     }
 
     private long count(String sql) {

@@ -1,5 +1,6 @@
 package com.simpleeconomy.ui;
 
+import com.simpleeconomy.inventory.DurableFile;
 import com.simpleeconomy.inventory.HandoffDirection;
 import com.simpleeconomy.inventory.HandoffMarker;
 import com.simpleeconomy.inventory.ItemKey;
@@ -20,11 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,7 +69,24 @@ public final class InventoryPort implements PlayerInventoryPort {
     @Override
     public boolean takeAndPersist(UUID handoffId, List<TakeRequest> requests) throws PersistException {
         requireMainThread();
+        if (!player.isAlive()) {
+            return false;
+        }
         Snapshot snapshot = snapshot();
+        boolean taken;
+        try {
+            taken = take(handoffId, requests, snapshot);
+        } catch (RuntimeException e) {
+            snapshot.restore();
+            throw e;
+        }
+        if (taken) {
+            persistOrRestore(snapshot);
+        }
+        return taken;
+    }
+
+    private boolean take(UUID handoffId, List<TakeRequest> requests, Snapshot snapshot) {
         NonNullList<ItemStack> slots = slots();
         List<ItemLine> taken = new ArrayList<>();
         for (TakeRequest request : requests) {
@@ -99,14 +113,30 @@ public final class InventoryPort implements PlayerInventoryPort {
             taken.add(new ItemLine(request.item(), request.quantity()));
         }
         addMarker(new HandoffMarker(handoffId, HandoffDirection.FROM_PLAYER, taken));
-        persistOrRestore(snapshot);
         return true;
     }
 
     @Override
     public List<Long> giveAndPersist(UUID handoffId, List<ItemLine> lines) throws PersistException {
         requireMainThread();
+        if (!player.isAlive()) {
+            return lines.stream().map(line -> 0L).toList();
+        }
         Snapshot snapshot = snapshot();
+        List<Long> applied;
+        try {
+            applied = give(handoffId, lines);
+        } catch (RuntimeException e) {
+            snapshot.restore();
+            throw e;
+        }
+        if (applied.stream().anyMatch(a -> a > 0)) {
+            persistOrRestore(snapshot);
+        }
+        return applied;
+    }
+
+    private List<Long> give(UUID handoffId, List<ItemLine> lines) {
         NonNullList<ItemStack> slots = slots();
         List<Long> applied = new ArrayList<>();
         Map<ItemKey, Long> given = new LinkedHashMap<>();
@@ -147,7 +177,6 @@ public final class InventoryPort implements PlayerInventoryPort {
         }
         addMarker(new HandoffMarker(handoffId, HandoffDirection.TO_PLAYER,
                 given.entrySet().stream().map(e -> new ItemLine(e.getKey(), e.getValue())).toList()));
-        persistOrRestore(snapshot);
         return List.copyOf(applied);
     }
 
@@ -243,32 +272,26 @@ public final class InventoryPort implements PlayerInventoryPort {
 
     private void persistOrRestore(Snapshot snapshot) throws PersistException {
         Path dir = player.server.getWorldPath(LevelResource.PLAYER_DATA_DIR);
-        Path tmp = dir.resolve(player.getStringUUID() + ".dat.se-tmp");
         try {
-            Files.createDirectories(dir);
             CompoundTag data = player.saveWithoutId(new CompoundTag());
-            NbtIo.writeCompressed(data, tmp);
-            try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
-                channel.force(true);
-            }
-            Files.move(tmp, dir.resolve(player.getStringUUID() + ".dat"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            DurableFile.replace(dir.resolve(player.getStringUUID() + ".dat"), dir.resolve(player.getStringUUID() + ".dat.se-tmp"),
+                    tmp -> NbtIo.writeCompressed(data, tmp));
         } catch (IOException | RuntimeException e) {
             snapshot.restore();
-            try {
-                Files.deleteIfExists(tmp);
-            } catch (IOException cleanup) {
-                e.addSuppressed(cleanup);
-            }
             throw new PersistException("could not save player data of " + player.getGameProfile().getName(), e);
         }
         sync();
     }
 
     private void sync() {
-        player.getInventory().setChanged();
-        player.inventoryMenu.broadcastChanges();
-        if (player.containerMenu != player.inventoryMenu) {
-            player.containerMenu.broadcastChanges();
+        try {
+            player.getInventory().setChanged();
+            player.inventoryMenu.broadcastChanges();
+            if (player.containerMenu != player.inventoryMenu) {
+                player.containerMenu.broadcastChanges();
+            }
+        } catch (RuntimeException e) {
+            LOG.error("Inventory sync to {} failed", player.getGameProfile().getName(), e);
         }
     }
 

@@ -478,7 +478,9 @@ public sealed interface PostResult {
   `Rejected(IDEMPOTENCY_CONFLICT)`. `request_hash` = lowercase hex SHA-256 of
   `type + "\n" + sorted("<account>:<delta>\n")`.
 - Debit of a missing account → `Rejected(ACCOUNT_NOT_FOUND)`; credit auto-creates a PLAYER account (`name NULL`).
-- Player result < 0 → `INSUFFICIENT_FUNDS`; player credit making balance > `maxBalance` → `LIMIT_EXCEEDED`;
+- Player result < 0 → `INSUFFICIENT_FUNDS`; player credit making balance > `maxBalance` → `LIMIT_EXCEEDED`, except
+  `COINFLIP_PAYOUT`, `COINFLIP_REFUND`, `BUY_ORDER_REFUND` whose only debit is ESCROW (escrowed money always returns);
+  debits from a balance above `maxBalance` are allowed;
   ESCROW/SINK < 0 → `IllegalStateException` (bug). Overflow → `LIMIT_EXCEEDED`.
 - A rejection writes nothing. On commit it inserts `ledger_tx`, `ledger_entry` rows, updates `accounts.balance/updated_at`,
   upserts `account_week_min` for player accounts (`iso_week` of `tx.now()` in UTC;

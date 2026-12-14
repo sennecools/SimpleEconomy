@@ -527,6 +527,23 @@ class MarketServiceTest {
     }
 
     @Test
+    void cancelRefundsEscrowEvenWhenTheBuyerIsAtTheBalanceCap() throws Exception {
+        kit.fund(buyerId, 20_000);
+        long escrow = kit.system(SystemAccounts.ESCROW);
+        BuyOrderRecord order = market.placeBuyOrder(buyerId, DIAMOND, "Diamond", MarketCategory.MISC, 10, PRICE).join()
+                .value().orElseThrow();
+        kit.maxBalance(15_000);
+
+        MarketResult<BuyOrderRecord> cancelled = market.cancelBuyOrder(buyerId, order.orderId()).join();
+
+        assertEquals(MarketStatus.SUCCESS, cancelled.status());
+        assertEquals(BuyOrderState.CANCELLED, cancelled.value().orElseThrow().state());
+        assertEquals(20_000, kit.balance(buyerId));
+        assertEquals(escrow, kit.system(SystemAccounts.ESCROW));
+        assertTrue(market.view().openBuyOrders().isEmpty());
+    }
+
+    @Test
     void buyOrderLimitsAndDisabledSwitch() {
         kit.fund(buyerId, 100_000);
         kit.market(m -> MarketTestKit.with(m, 9, 18, 7, 1, true));

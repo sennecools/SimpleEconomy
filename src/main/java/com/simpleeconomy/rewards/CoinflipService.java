@@ -1,5 +1,6 @@
 package com.simpleeconomy.rewards;
 
+import com.simpleeconomy.api.TransactionResult;
 import com.simpleeconomy.api.TransactionType;
 import com.simpleeconomy.config.CoinflipSettings;
 import com.simpleeconomy.config.EconomyConfig;
@@ -239,11 +240,16 @@ public final class CoinflipService {
         if (escrow instanceof PostResult.Rejected rejected) {
             return rejectedBy(tx, rejected, TransactionType.COINFLIP_ESCROW, stake);
         }
-        CoinSide outcome = random.nextBoolean() ? CoinSide.HEADS : CoinSide.TAILS;
-        UUID winner = outcome == challenge.creatorSide() ? challenge.creator() : acceptor;
         long pot = Money.multiply(stake, 2);
         long fee = Money.basisPoints(pot, settings.houseFeeBps(), RoundingMode.FLOOR);
         long prize = Money.subtract(pot, fee);
+        if (!canReceive(tx, challenge.creator(), prize) || !canReceive(tx, acceptor, prize)) {
+            tx.setRollbackOnly();
+            return new CoinflipResult(CoinflipResult.Status.FAILED, Optional.empty(), Optional.of(
+                    TransactionResult.rejected(TransactionResult.Status.LIMIT_EXCEEDED, TransactionType.COINFLIP_PAYOUT, prize)));
+        }
+        CoinSide outcome = random.nextBoolean() ? CoinSide.HEADS : CoinSide.TAILS;
+        UUID winner = outcome == challenge.creatorSide() ? challenge.creator() : acceptor;
         try (PreparedStatement update = tx.connection().prepareStatement("""
                 UPDATE coinflip_challenges SET state = 'SETTLED', acceptor_id = ?, outcome = ?, winner_id = ?, fee = ?,
                   resolved_at = ? WHERE challenge_id = ? AND state = 'OPEN' AND expires_at > ?""")) {
@@ -270,7 +276,7 @@ public final class CoinflipService {
         PostResult payout = post(tx, TransactionType.COINFLIP_PAYOUT, "coinflip:" + challengeId + ":payout",
                 "Coinflip winnings", postings);
         if (payout instanceof PostResult.Rejected rejected) {
-            return rejectedBy(tx, rejected, TransactionType.COINFLIP_PAYOUT, prize);
+            throw new IllegalStateException("coinflip " + challengeId + " payout rejected after the draw: " + rejected);
         }
         CoinflipChallenge settled = new CoinflipChallenge(challengeId, challenge.creator(), challenge.target(),
                 Optional.of(acceptor), stake, challenge.creatorSide(), CoinflipState.SETTLED, Optional.of(outcome),
@@ -377,6 +383,11 @@ public final class CoinflipService {
         } else {
             refundWarned.remove(id);
         }
+    }
+
+    private boolean canReceive(Tx tx, UUID account, long amount) throws SQLException {
+        long balance = economy.ledger().balance(tx, account);
+        return balance <= Long.MAX_VALUE - amount;
     }
 
     private static CompletableFuture<CoinflipResult> done(CoinflipResult.Status status) {

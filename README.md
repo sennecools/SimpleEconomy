@@ -11,6 +11,9 @@ managed through menus instead of commands. Read [Upgrading from 1.x](#upgrading-
 - Minecraft 1.21.1, NeoForge 21.1.234 or newer 21.1.x, Java 21
 - Put the jar in the server's `mods` folder. SQLite is bundled; there is nothing else to install.
 - Clients need nothing.
+- **Dedicated servers only.** Singleplayer and LAN hosting are not supported: the mod does nothing when the jar is
+  installed on a game client. A LAN host's inventory is loaded from `level.dat` instead of their player data file,
+  which the item handoff between database and inventory cannot work with.
 
 ## Features
 

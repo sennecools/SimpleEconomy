@@ -1,5 +1,7 @@
 package com.simpleeconomy.rewards;
 
+import com.simpleeconomy.api.TransactionResult;
+import com.simpleeconomy.config.AccountSettings;
 import com.simpleeconomy.config.CoinflipSettings;
 import com.simpleeconomy.config.EconomyConfig;
 import com.simpleeconomy.economy.SystemAccounts;
@@ -229,6 +231,79 @@ class CoinflipServiceTest {
         assertEquals(FUNDS + (2L * creatorWins - 40) * 1_000, kit.balance(alice));
     }
 
+    @Test
+    void payoutAboveConfiguredMaxBalanceSettlesWithASingleDraw() {
+        for (boolean heads : new boolean[] {true, false}) {
+            kit.configure(c -> withMaxBalance(c, 120_000));
+            UUID id = coinflip.create(alice, Optional.empty(), 50_000, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+            kit.configure(c -> withMaxBalance(c, 60_000));
+            coin.heads = heads;
+            int drawsBefore = coin.draws;
+            CoinflipResult accepted = coinflip.accept(bob, id).join();
+            assertEquals(CoinflipResult.Status.SUCCESS, accepted.status(), "heads=" + heads);
+            assertEquals(drawsBefore + 1, coin.draws);
+            UUID winner = accepted.challenge().orElseThrow().winner().orElseThrow();
+            assertEquals(heads ? alice : bob, winner);
+            assertTrue(kit.balance(winner) > 60_000);
+            assertEquals(CoinflipResult.Status.NOT_OPEN, coinflip.accept(bob, id).join().status());
+            assertEquals(drawsBefore + 1, coin.draws);
+        }
+        assertEquals(2 * FUNDS, kit.balance(alice) + kit.balance(bob));
+    }
+
+    @Test
+    void cancelAndExpiryRefundAboveConfiguredMaxBalance() throws Exception {
+        UUID cancelled = coinflip.create(alice, Optional.empty(), 50_000, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        UUID expired = coinflip.create(bob, Optional.empty(), 50_000, CoinSide.TAILS).join().challenge().orElseThrow().challengeId();
+        kit.configure(c -> withMaxBalance(c, 60_000));
+        assertEquals(CoinflipResult.Status.SUCCESS, coinflip.cancel(alice, cancelled).join().status());
+        assertEquals(FUNDS, kit.balance(alice));
+        kit.clock.advance(Duration.ofSeconds(120));
+        assertEquals(1, coinflip.expireDue().join());
+        assertEquals("EXPIRED", kit.text("SELECT state FROM coinflip_challenges WHERE challenge_id = ?", expired));
+        assertEquals(FUNDS, kit.balance(bob));
+        assertEquals(0, kit.systemBalance(SystemAccounts.ESCROW));
+    }
+
+    @Test
+    void payoutThatCannotFitALongFailsBeforeTheDraw() throws Exception {
+        UUID id = coinflip.create(alice, Optional.empty(), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        for (UUID overflowing : List.of(alice, bob)) {
+            long original = kit.balance(overflowing);
+            setRawBalance(overflowing, Long.MAX_VALUE - STAKE + 1);
+            int drawsBefore = coin.draws;
+            CoinflipResult result = coinflip.accept(bob, id).join();
+            assertEquals(CoinflipResult.Status.FAILED, result.status());
+            assertEquals(TransactionResult.Status.LIMIT_EXCEEDED, result.ledger().orElseThrow().status());
+            assertEquals(drawsBefore, coin.draws);
+            setRawBalance(overflowing, original);
+            assertEquals("OPEN", kit.text("SELECT state FROM coinflip_challenges WHERE challenge_id = ?", id));
+            assertEquals(0, kit.count("SELECT COUNT(*) FROM ledger_tx WHERE idempotency_key = ?",
+                    "coinflip:" + id + ":escrow:acceptor"));
+        }
+        assertEquals(CoinflipResult.Status.SUCCESS, coinflip.accept(bob, id).join().status());
+        assertEquals(1, coin.draws);
+    }
+
+    private void setRawBalance(UUID account, long balance) throws Exception {
+        kit.db.writeBlocking("test.raw-balance", tx -> {
+            try (PreparedStatement update = tx.connection().prepareStatement(
+                    "UPDATE accounts SET balance = ? WHERE account_id = ?")) {
+                update.setLong(1, balance);
+                update.setString(2, account.toString());
+                return update.executeUpdate();
+            }
+        });
+    }
+
+    private static EconomyConfig withMaxBalance(EconomyConfig c, long maxBalance) {
+        AccountSettings a = c.accounts();
+        return new EconomyConfig(c.configVersion(), c.currency(),
+                new AccountSettings(Math.min(a.startingBalance(), maxBalance), maxBalance, a.minPayAmount(),
+                        a.baltopSize(), a.historyPageSize()),
+                c.market(), c.daily(), c.coinflip(), c.interest(), c.storage());
+    }
+
     private CoinflipService newService(RandomGenerator random) {
         return new CoinflipService(kit.db, kit.economy, kit.config::get, kit.clock, random, event -> {
             events.add(event);
@@ -258,9 +333,11 @@ class CoinflipServiceTest {
 
     private static final class FixedCoin implements RandomGenerator {
         boolean heads = true;
+        int draws;
 
         @Override
         public boolean nextBoolean() {
+            draws++;
             return heads;
         }
 

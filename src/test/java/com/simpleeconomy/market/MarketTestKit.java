@@ -1,6 +1,7 @@
 package com.simpleeconomy.market;
 
 import com.simpleeconomy.api.TransactionResult;
+import com.simpleeconomy.config.AccountSettings;
 import com.simpleeconomy.config.EconomyConfig;
 import com.simpleeconomy.config.MarketSettings;
 import com.simpleeconomy.economy.EconomyService;
@@ -49,6 +50,13 @@ final class MarketTestKit implements AutoCloseable {
     void market(UnaryOperator<MarketSettings> change) {
         config.updateAndGet(c -> new EconomyConfig(c.configVersion(), c.currency(), c.accounts(), change.apply(c.market()),
                 c.daily(), c.coinflip(), c.interest(), c.storage()));
+    }
+
+    void maxBalance(long maxBalance) {
+        config.updateAndGet(c -> new EconomyConfig(c.configVersion(), c.currency(), new AccountSettings(
+                Math.min(c.accounts().startingBalance(), maxBalance), maxBalance, c.accounts().minPayAmount(),
+                c.accounts().baltopSize(), c.accounts().historyPageSize()), c.market(), c.daily(), c.coinflip(),
+                c.interest(), c.storage()));
     }
 
     static MarketSettings with(MarketSettings m, int baseSlots, int maxExtraSlots, int maxFeatured, int maxOpenOrders,

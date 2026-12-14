@@ -1,6 +1,7 @@
 package com.simpleeconomy.inventory;
 
 import com.simpleeconomy.config.EconomyConfig;
+import com.simpleeconomy.config.StorageSettings;
 import com.simpleeconomy.economy.EconomyService;
 import com.simpleeconomy.economy.LedgerVerifier;
 import com.simpleeconomy.storage.DbExecutor;
@@ -25,6 +26,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -44,6 +47,8 @@ class HandoffServiceTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-15T12:00:00Z"), ZoneOffset.UTC);
     private final List<InboxEvent> events = new CopyOnWriteArrayList<>();
     private final UUID player = UUID.randomUUID();
+    private StorageSettings storage = EconomyConfig.defaults().storage();
+    private Executor mainThread = Runnable::run;
     private DbExecutor db;
     private HandoffService handoffs;
 
@@ -62,8 +67,8 @@ class HandoffServiceTest {
     }
 
     private void start() throws StorageException {
-        db = DbExecutor.open(dir.resolve("economy.sqlite"), EconomyConfig.defaults().storage(), Runnable::run, clock);
-        handoffs = new HandoffService(db, Runnable::run, clock, events::add);
+        db = DbExecutor.open(dir.resolve("economy.sqlite"), storage, Runnable::run, clock);
+        handoffs = new HandoffService(db, mainThread, clock, events::add);
     }
 
     private void restart() throws StorageException {
@@ -407,6 +412,59 @@ class HandoffServiceTest {
         assertEquals(new RecoveryReport(0, 0, 0, 0), await(handoffs.recover(port)));
         assertEquals(1, port.markers().size());
         assertEquals(List.of(), journalStates());
+    }
+
+    @Test
+    void recoveryNeverAbortsAHandoffThatWasBusyWhenMarkersWereCaptured() throws Exception {
+        LinkedBlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+        storage = new StorageSettings(16, 256, 5000, 250, 15, 5);
+        mainThread = tasks::add;
+        restart();
+        addInbox(DIAMOND, 8);
+        FakeInventoryPort port = new FakeInventoryPort(player);
+        CompletableFuture<ClaimResult> claim = handoffs.claim(port, List.of());
+        Runnable giveStep = tasks.poll(10, TimeUnit.SECONDS);
+        CountDownLatch gateEntered = new CountDownLatch(1);
+        CountDownLatch gateRelease = new CountDownLatch(1);
+        CompletableFuture<Object> gate = db.write("test.gate", tx -> {
+            gateEntered.countDown();
+            try {
+                gateRelease.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        });
+        assertTrue(gateEntered.await(10, TimeUnit.SECONDS));
+        CompletableFuture<RecoveryReport> recovery = handoffs.recover(port);
+        List<CompletableFuture<Object>> fillers = new ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+            fillers.add(db.write("test.fill", tx -> null));
+        }
+        giveStep.run();
+        while (!claim.isDone()) {
+            tasks.poll(10, TimeUnit.SECONDS).run();
+        }
+        assertEquals(ClaimResult.Status.BUSY, claim.get().status());
+        assertEquals(8L, port.count(DIAMOND));
+        gateRelease.countDown();
+        gate.get(10, TimeUnit.SECONDS);
+        for (CompletableFuture<Object> filler : fillers) {
+            filler.get(10, TimeUnit.SECONDS);
+        }
+        while (!recovery.isDone()) {
+            tasks.poll(10, TimeUnit.SECONDS).run();
+        }
+        assertEquals(new RecoveryReport(0, 0, 0, 0), recovery.get());
+        assertEquals(List.of("PREPARED"), journalStates());
+        CompletableFuture<RecoveryReport> second = handoffs.recover(port);
+        while (!second.isDone()) {
+            tasks.poll(10, TimeUnit.SECONDS).run();
+        }
+        assertEquals(new RecoveryReport(1, 0, 0, 1), second.get());
+        assertEquals(8L, port.count(DIAMOND));
+        assertEquals(0L, inboxUnits(DIAMOND));
+        assertEquals(List.of(), port.markers());
     }
 
     @Test
