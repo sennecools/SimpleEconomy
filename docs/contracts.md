@@ -1,0 +1,913 @@
+# SimpleEconomy v2 integration contracts
+
+Binding for every lane. Signatures are exact: add private helpers freely, but change a public
+signature, table or column only through the contracts owner. Section numbers are referenced from code.
+
+## 0. Ground rules
+
+- **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `com.mojang.*` imports are allowed **only** in
+  `com.simpleeconomy.ui`, `com.simpleeconomy.command`, `com.simpleeconomy.migration` and
+  `com.simpleeconomy.SimpleEconomy`. Every other package (`api`, `core`, `config`, `storage`, `economy`,
+  `rewards`, `market`, `inventory`) is plain Java 21 plus `org.xerial:sqlite-jdbc`, `com.google.gson`
+  and `org.slf4j` only, and is unit-tested without Minecraft. Single target MC 1.21.1 / NeoForge 21.1.x; no Stonecutter.
+- **Money** is `long` minor units (`core.Money`, §3). No `float`/`double` anywhere money or rates flow.
+  Rates are basis points (`int`, 100 bps = 1%). All arithmetic uses `Money.add/subtract/multiply/basisPoints`
+  (overflow throws `ArithmeticException`, mapped to `LIMIT_EXCEEDED`/`INVALID`).
+- **Items** are opaque in pure code: `inventory.ItemKey(itemId, snbt, dataVersion)`. Only `ui/InventoryItemCodec`
+  creates or decodes them (§10.5).
+- **IDs** are `java.util.UUID`, stored as lowercase canonical 36-char `TEXT`. **Time** is `java.time.Clock`
+  injected; stored as `INTEGER` epoch millis UTC. Calendar dates are ISO `yyyy-MM-dd` `TEXT`, ISO weeks `yyyy-Www`.
+- **Threads.** One DB writer thread and one DB reader thread (§5). "Main thread" is an injected
+  `java.util.concurrent.Executor` (`server::execute` in production, `Runnable::run` in tests). Services complete
+  their futures on the main thread. Never `join()` a service future on the main thread.
+- **Expected failures are statuses**, never exceptional completion. Futures complete exceptionally only for
+  programming errors.
+- **Committed caches.** Each service keeps an immutable snapshot behind one `volatile` field, replaced only from
+  `Tx.afterCommit` hooks on the writer thread (§5.3). Readers on any thread never block and never see uncommitted data.
+- Comments: at most one line; none by default.
+
+## 1. Packages and owners
+
+| Package / file | Lane | MC types |
+|---|---|---|
+| `api/**`, `core/Money.java`, `docs/contracts.md` | contracts | no |
+| `config/**` | config | no |
+| `storage/**` | db | no |
+| `economy/**` | economy | no |
+| `rewards/**` | rewards | no |
+| `market/**` | market | no |
+| `inventory/**` | inventory | no |
+| `ui/Inventory*.java` (MC adapter for `inventory`) | inventory | yes |
+| `migration/**` (replaces planned `legacy`) | legacy | yes |
+| `ui/ServerMenu, AnvilInputMenu, Icons, Feedback` | menus | yes |
+| `ui/Market*, Shop*, Inbox*` | shopui | yes |
+| `ui/Hub*, Daily*, Coinflip*` | hub | yes |
+| `command/**` incl. `command/EconomyRuntime.java`, `SimpleEconomy.java` | commands | yes |
+
+`core/EconomyRuntime.java` from the plan moves to `command/EconomyRuntime.java` because it holds `MinecraftServer`.
+
+## 2. Public API — `com.simpleeconomy.api` (frozen)
+
+```java
+public interface SimpleEconomyAPI {
+    static SimpleEconomyAPI get();                       // IllegalStateException when not running
+    static Optional<SimpleEconomyAPI> getIfAvailable();
+    long getBalance(UUID player);                        // 0 when unknown or a system account
+    Optional<AccountSnapshot> getAccountSnapshot(UUID player);
+    String format(long amount);                          // current currency
+    CompletableFuture<TransactionResult> deposit(UUID player, long amount, String reason, String idempotencyKey);
+    CompletableFuture<TransactionResult> withdraw(UUID player, long amount, String reason, String idempotencyKey);
+    CompletableFuture<TransactionResult> transfer(UUID from, UUID to, long amount, String reason, String idempotencyKey);
+}
+public record AccountSnapshot(UUID accountId, Optional<String> lastKnownName, long balance, long createdAt, long updatedAt)
+public record TransactionResult(Status status, Optional<UUID> transactionId, TransactionType type, long amount,
+                                Map<UUID, Long> balancesAfter, boolean replayed)
+    enum Status { SUCCESS, INVALID_AMOUNT, INVALID_REQUEST, ACCOUNT_NOT_FOUND, INSUFFICIENT_FUNDS,
+                  LIMIT_EXCEEDED, IDEMPOTENCY_CONFLICT, BUSY, UNAVAILABLE, FAILED }
+    static TransactionResult rejected(Status status, TransactionType type, long amount)
+public enum TransactionType { DEPOSIT, WITHDRAW, TRANSFER, STARTING_GRANT, ADMIN_ADD, ADMIN_REMOVE, ADMIN_SET,
+    DAILY_REWARD, INTEREST, COINFLIP_ESCROW, COINFLIP_PAYOUT, COINFLIP_REFUND, MARKET_PURCHASE, MARKET_BUYBACK,
+    BUY_ORDER_ESCROW, BUY_ORDER_FILL, BUY_ORDER_REFUND, SHOP_SLOT_PURCHASE, SHOP_FEATURE_PURCHASE, LEGACY_IMPORT }
+public final class api.internal.ApiInstaller { install(impl); boolean uninstall(impl); SimpleEconomyAPI current(); } // SimpleEconomy-internal
+```
+
+Semantics (implemented by `economy.EconomyService`):
+- Thread-safe from any thread. Reads come from the committed cache. Write futures complete on the main thread while
+  the server runs (inline on the writer thread during shutdown, §13.3).
+- Validation order: nulls → `NullPointerException`; `amount <= 0` → `INVALID_AMOUNT`; `reason.strip()` not 1..256
+  chars, key not `[A-Za-z0-9._:/-]{1,128}`, or `from.equals(to)` → `INVALID_REQUEST`; then ledger checks.
+- Key is stored as `"api:" + idempotencyKey`. Same key + same request (type, accounts, amount; reason ignored) →
+  original result with `replayed = true`. Same key + different request → `IDEMPOTENCY_CONFLICT`.
+- `deposit`/`transfer` create the credited account (no starting grant). `withdraw`/`transfer` debit of an unknown
+  account → `ACCOUNT_NOT_FOUND`. Postings: `DEPOSIT` MINT→player, `WITHDRAW` player→SINK, `TRANSFER` from→to.
+- Queue full → `BUSY`; runtime absent/stopping or storage failed → `UNAVAILABLE`; rolled-back error → `FAILED`.
+- `TransactionType` names are persisted; only append constants.
+
+## 3. `com.simpleeconomy.core.Money`
+
+```java
+public final class Money {
+    public static final int MAX_DECIMALS = 6;
+    public static final long BASIS_POINTS_PER_UNIT = 10_000L;
+    public static final Currency DEFAULT_CURRENCY = new Currency("coin", "coins", "", true, 2, true, true);
+    public record Currency(String singular, String plural, String symbol, boolean symbolFirst,
+                           int decimals, boolean grouping, boolean hideZeroFraction)  // validated: names 1..32, symbol 0..8, decimals 0..6
+    public Money(Currency currency);
+    public Currency currency();
+    public long scale();                                   // 10^decimals
+    public long ofWhole(long units);
+    public String format(long amount);                     // "1,234.50 coins", "1 coin", "$1,234.50", "-12.30 coins"
+    public String formatPlain(long amount);                // "1234.50", round-trips through parse()
+    public OptionalLong parse(String text);                // non-negative "1,234.5"; empty on bad syntax/excess decimals/overflow
+    public BigDecimal toDecimal(long amount);
+    public long fromDecimal(BigDecimal value);             // exact, ArithmeticException otherwise
+    public long fromDecimal(BigDecimal value, RoundingMode mode);
+    public static long add(long a, long b); subtract(long a, long b); multiply(long amount, long factor);
+    public static long basisPoints(long amount, long basisPoints, RoundingMode mode);
+    public static long requirePositive(long amount); requireNonNegative(long amount);
+}
+```
+Singular name only when `amount == scale()`. Separators are fixed `,` and `.` (no locale). Create `new Money(cfg.currency())`
+per use; it is cheap and immutable. Rounding policy: taxes, fees and interest use `RoundingMode.FLOOR`.
+
+## 4. Configuration — `com.simpleeconomy.config` (config lane)
+
+File `config/simpleeconomy/config.json`, `"configVersion": 2`. In JSON, money is a decimal **string** in whole currency
+units (`"250"`, `"0.01"`) parsed with `Money.parse` using that file's `currency.decimals`; rates are integer bps; durations
+are integer seconds. A v1 file (no `configVersion`) is migrated: copied to `config.v1.json.bak`, doubles converted via
+`BigDecimal.valueOf(double)` exactly (rates ×10 000 to bps), then the v2 file is written atomically
+(temp + `ATOMIC_MOVE`). Unknown keys are errors.
+
+```java
+public record EconomyConfig(int configVersion, Money.Currency currency, AccountSettings accounts, MarketSettings market,
+        DailySettings daily, CoinflipSettings coinflip, InterestSettings interest, StorageSettings storage) {
+    public static final int CURRENT_VERSION = 2;
+    public static EconomyConfig defaults();
+}
+public record AccountSettings(long startingBalance, long maxBalance, long minPayAmount, int baltopSize, int historyPageSize)
+public record MarketSettings(int salesTaxBps, int baseSlots, int maxExtraSlots, long extraSlotPrice, long featuredPrice,
+        long featuredDurationSeconds, int maxFeaturedListings, long maxUnitPrice, long maxListingStock,
+        int maxShopNameLength, boolean buyOrdersEnabled, int maxOpenBuyOrders)
+public record DailySettings(ZoneId zone, List<Long> cycleRewards, Map<Integer, Long> milestoneBonuses, boolean resetOnMissedDay)
+public record CoinflipSettings(boolean enabled, long minStake, long maxStake, int houseFeeBps, long challengeTimeoutSeconds,
+        int maxOpenChallengesPerPlayer, int animationTicks)
+public record InterestSettings(boolean enabled, int rateBps, long maxPayout, long minimumBalance)
+public record StorageSettings(int writerQueueCapacity, int readerQueueCapacity, int busyTimeoutMillis,
+        long slowOperationWarnMillis, int shutdownTimeoutSeconds, int backupsToKeep)
+
+public final class ConfigService {
+    public static ConfigService load(Path file) throws ConfigException;   // creates defaults if missing; invalid file throws
+    public EconomyConfig current();                                       // volatile snapshot
+    public ReloadResult reload();                                         // never replaces the snapshot on error
+    public void addListener(Consumer<EconomyConfig> listener);            // called on the reloading thread after swap
+}
+public record ReloadResult(boolean applied, List<String> errors, List<String> restartRequired)
+public final class ConfigException extends Exception
+public final class ConfigCodec { static EconomyConfig parse(String json) throws ConfigException; static String write(EconomyConfig c); }
+```
+
+Compact constructors validate and throw `IllegalArgumentException("<json.path>: <problem>")`; collections are copied
+immutable. Rules: all money ≥ 0; `startingBalance ≤ maxBalance`; `minPayAmount ≥ 1`; tax/fee bps 0..10 000;
+`cycleRewards.size() ∈ {7, 14, 30}`; milestone keys ≥ 1; `minStake ≥ 1 ≤ maxStake`; queue capacities ≥ 16;
+page/top sizes 1..100.
+
+Defaults: currency `DEFAULT_CURRENCY`; accounts `100`, `1000000000`, `0.01`, 10, 10; market 500 bps, 9 base, 18 extra,
+`1000`, `500`, 86 400 s, 7, `1000000`, 100 000, 32, true, 5; daily `UTC`, `[100,150,200,250,300,350,400]`,
+`{7: 500}`, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
+storage 1024, 256, 5000 ms, 250 ms, 15 s, 5.
+
+Hot reload (`/simpleeconomy reload`): `currency.decimals` change is rejected (error, must match DB `meta.currency_decimals`);
+`storage.*` changes are kept in the file and listed in `restartRequired`; everything else applies immediately.
+Services read `Supplier<EconomyConfig>` (= `configService::current`) per operation, never cache it.
+
+## 5. Storage — `com.simpleeconomy.storage` (db lane)
+
+### 5.1 API
+
+```java
+public final class DbExecutor implements AutoCloseable {
+    public static DbExecutor open(Path databaseFile, StorageSettings settings, Executor callbackExecutor, Clock clock)
+            throws StorageException;                          // creates dirs, pragmas, backup-before-migrate, migrations
+    public <T> CompletableFuture<T> write(String operation, TxWork<T> work);
+    public <T> CompletableFuture<T> read(String operation, ReadWork<T> work);
+    public <T> T writeBlocking(String operation, TxWork<T> work) throws StorageException;  // startup, tests, migration only
+    public <T> T readBlocking(String operation, ReadWork<T> work) throws StorageException;
+    public CompletableFuture<Path> backup(Path target);       // VACUUM INTO, queued as a write
+    public DbMetrics metrics();
+    public State state();
+    public boolean shutdown(Duration timeout);                // barrier; true when fully drained
+    @Override public void close();                            // shutdown(settings.shutdownTimeoutSeconds)
+    public enum State { OPEN, FAILED, CLOSING, CLOSED }
+}
+@FunctionalInterface public interface TxWork<T> { T run(Tx tx) throws SQLException; }
+@FunctionalInterface public interface ReadWork<T> { T run(Connection connection) throws SQLException; }
+public interface Tx {
+    Connection connection();
+    long now();                          // clock millis captured once at BEGIN; use for every timestamp in the tx
+    void afterCommit(Runnable hook);
+    void setRollbackOnly();
+}
+public record DbMetrics(DbExecutor.State state, int queueDepth, int queueCapacity, long submitted, long completed,
+        long rejected, long failed, long lastLatencyMicros, long maxLatencyMicros)
+public class StorageException extends Exception
+public final class StorageRejectedException extends RuntimeException { enum Reason { BUSY, UNAVAILABLE } Reason reason(); }
+public record Migration(int version, String name, String sql)
+public final class Migrations { public static final List<Migration> ALL; }   // V1 = §6
+```
+
+### 5.2 Behavior
+- Writer: one daemon thread, one connection, `ArrayBlockingQueue(writerQueueCapacity)`. Each `write` runs
+  `BEGIN IMMEDIATE` → `work` → `COMMIT` (or `ROLLBACK` if `setRollbackOnly()` or exception). Reader: one thread, one
+  read-only connection, its own bounded queue; reads see only committed data (WAL).
+- Pragmas on both connections: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`,
+  `busy_timeout=busyTimeoutMillis`; `PRAGMA wal_checkpoint(TRUNCATE)` on shutdown. `storage` depends on `config` only for `StorageSettings`.
+- Rejection: queue full → future fails `StorageRejectedException(BUSY)` immediately; state ≠ OPEN → `UNAVAILABLE`.
+- Work throws `SQLException` → rollback, future fails `StorageException` (cause kept). SQLite result codes
+  `IOERR*`, `FULL`, `CORRUPT`, `NOTADB`, `CANTOPEN`, `READONLY`, `PROTOCOL` → state `FAILED` (fail closed: every later
+  write `UNAVAILABLE`, reads still served). `RuntimeException` → rollback, rethrown through the future, state unchanged.
+- `afterCommit` hook throwing → logged ERROR and state `FAILED` (cache no longer trustworthy); the future still completes
+  with the committed value.
+- Latency = enqueue→completion; operations slower than `slowOperationWarnMillis` log WARN with `operation`.
+- `shutdown`: state `CLOSING` (new writes `UNAVAILABLE`), drain queued work, checkpoint, close; returns false on timeout
+  and abandons remaining queued work (futures fail `UNAVAILABLE`).
+- Migrations: `schema_migrations` tracks applied versions; each migration in its own transaction. If the DB already has
+  applied versions and pending ones exist, first `VACUUM INTO '<file>.v<current>-<yyyyMMddHHmmss>.bak'`, keeping
+  `backupsToKeep` newest. A DB version newer than `Migrations.ALL` → `StorageException` (no downgrade).
+
+### 5.3 Ledger transaction and after-commit publishing pattern
+
+```java
+db.write("market.purchase", tx -> {
+    PostResult r = economy.ledger().post(tx, request);          // validates, writes, registers its cache publish hook
+    if (r instanceof PostResult.Rejected rej) { tx.setRollbackOnly(); return MarketResult.of(rej); }
+    ...domain writes...
+    tx.afterCommit(() -> marketCache.publish(changed));         // writer thread, in registration order
+    return result;
+}).thenApply(...)                                               // runs on the main thread
+```
+Ordering guarantee: COMMIT → all hooks (cache swaps) in order → future completion on `callbackExecutor`. A callback
+therefore always observes caches that include its own transaction. Hooks only swap snapshots or post to the main
+thread; they never do I/O.
+
+## 6. Schema V1 (`Migrations.ALL[0]`, name `initial`)
+
+All tables are `STRICT`. Database file: `<world>/data/simpleeconomy/economy.sqlite`.
+
+```sql
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT;
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;   -- 'currency_decimals', 'created_at'
+
+CREATE TABLE accounts (
+  account_id TEXT PRIMARY KEY CHECK (length(account_id) = 36),
+  kind TEXT NOT NULL CHECK (kind IN ('PLAYER','SYSTEM')),
+  name TEXT COLLATE NOCASE,
+  balance INTEGER NOT NULL,
+  starting_granted INTEGER NOT NULL DEFAULT 0 CHECK (starting_granted IN (0,1)),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK (kind = 'SYSTEM' OR balance >= 0)
+) STRICT;
+CREATE INDEX accounts_name ON accounts(name);
+
+CREATE TABLE ledger_tx (
+  tx_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  tx_id TEXT NOT NULL UNIQUE,
+  type TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 200),
+  request_hash TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  actor_id TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE ledger_entry (
+  entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tx_seq INTEGER NOT NULL REFERENCES ledger_tx(tx_seq),
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  delta INTEGER NOT NULL CHECK (delta <> 0),
+  balance_after INTEGER NOT NULL,
+  UNIQUE (tx_seq, account_id)
+) STRICT;
+CREATE INDEX ledger_entry_account ON ledger_entry(account_id, entry_id);
+CREATE TRIGGER ledger_tx_no_update BEFORE UPDATE ON ledger_tx BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+CREATE TRIGGER ledger_tx_no_delete BEFORE DELETE ON ledger_tx BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+CREATE TRIGGER ledger_entry_no_update BEFORE UPDATE ON ledger_entry BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+CREATE TRIGGER ledger_entry_no_delete BEFORE DELETE ON ledger_entry BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+
+CREATE TABLE account_week_min (
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  iso_week TEXT NOT NULL CHECK (length(iso_week) = 8),
+  min_balance INTEGER NOT NULL CHECK (min_balance >= 0),
+  PRIMARY KEY (account_id, iso_week)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE interest_runs (
+  iso_week TEXT PRIMARY KEY,
+  started_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  paid_count INTEGER NOT NULL DEFAULT 0,
+  total_paid INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE daily_rewards (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(account_id),
+  streak INTEGER NOT NULL CHECK (streak >= 0),
+  best_streak INTEGER NOT NULL CHECK (best_streak >= streak),
+  last_claim_day TEXT CHECK (last_claim_day IS NULL OR length(last_claim_day) = 10),
+  total_claims INTEGER NOT NULL DEFAULT 0 CHECK (total_claims >= 0),
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE coinflip_challenges (
+  challenge_id TEXT PRIMARY KEY,
+  creator_id TEXT NOT NULL REFERENCES accounts(account_id),
+  target_id TEXT REFERENCES accounts(account_id),
+  acceptor_id TEXT REFERENCES accounts(account_id),
+  stake INTEGER NOT NULL CHECK (stake > 0),
+  creator_side TEXT NOT NULL CHECK (creator_side IN ('HEADS','TAILS')),
+  state TEXT NOT NULL CHECK (state IN ('OPEN','SETTLED','CANCELLED','EXPIRED')),
+  outcome TEXT CHECK (outcome IS NULL OR outcome IN ('HEADS','TAILS')),
+  winner_id TEXT REFERENCES accounts(account_id),
+  fee INTEGER NOT NULL DEFAULT 0 CHECK (fee >= 0),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  CHECK ((state = 'SETTLED') = (outcome IS NOT NULL AND winner_id IS NOT NULL AND acceptor_id IS NOT NULL)),
+  CHECK ((state = 'OPEN') = (resolved_at IS NULL))
+) STRICT;
+CREATE INDEX coinflip_state ON coinflip_challenges(state, expires_at);
+
+CREATE TABLE shops (
+  shop_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('PLAYER','ADMIN')),
+  owner_id TEXT UNIQUE REFERENCES accounts(account_id),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+  description TEXT NOT NULL DEFAULT '',
+  extra_slots INTEGER NOT NULL DEFAULT 0 CHECK (extra_slots >= 0),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK ((kind = 'PLAYER') = (owner_id IS NOT NULL))
+) STRICT;
+CREATE TABLE listings (
+  listing_id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL REFERENCES shops(shop_id),
+  item_id TEXT NOT NULL,
+  item_snbt TEXT NOT NULL,
+  item_data_version INTEGER NOT NULL,
+  display_name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit_price INTEGER NOT NULL CHECK (unit_price > 0),
+  stock INTEGER CHECK (stock IS NULL OR stock >= 0),                  -- NULL = unlimited (admin shops only)
+  buyback_unit_price INTEGER CHECK (buyback_unit_price IS NULL OR buyback_unit_price > 0),
+  buyback_budget INTEGER CHECK (buyback_budget IS NULL OR buyback_budget >= 0),   -- NULL = unlimited
+  state TEXT NOT NULL CHECK (state IN ('ACTIVE','REMOVED')),
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  featured_until INTEGER,
+  total_sold INTEGER NOT NULL DEFAULT 0 CHECK (total_sold >= 0),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK (state = 'ACTIVE' OR stock IS NULL OR stock = 0)
+) STRICT;
+CREATE INDEX listings_shop ON listings(shop_id, state);
+CREATE TABLE favorite_shops (
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  shop_id TEXT NOT NULL REFERENCES shops(shop_id),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, shop_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE buy_orders (
+  order_id TEXT PRIMARY KEY,
+  buyer_id TEXT NOT NULL REFERENCES accounts(account_id),
+  item_id TEXT NOT NULL,
+  item_snbt TEXT NOT NULL,
+  item_data_version INTEGER NOT NULL,
+  display_name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit_price INTEGER NOT NULL CHECK (unit_price > 0),
+  quantity_total INTEGER NOT NULL CHECK (quantity_total > 0),
+  quantity_filled INTEGER NOT NULL DEFAULT 0 CHECK (quantity_filled BETWEEN 0 AND quantity_total),
+  escrow_remaining INTEGER NOT NULL CHECK (escrow_remaining >= 0),
+  state TEXT NOT NULL CHECK (state IN ('OPEN','FILLED','CANCELLED')),
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK (state = 'OPEN' OR escrow_remaining = 0)
+) STRICT;
+CREATE INDEX buy_orders_state ON buy_orders(state, buyer_id);
+
+CREATE TABLE handoff_journal (
+  handoff_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  direction TEXT NOT NULL CHECK (direction IN ('TO_PLAYER','FROM_PLAYER')),
+  purpose TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('PREPARED','COMMITTED','ABORTED','RETURNED_TO_INBOX')),
+  payload TEXT NOT NULL,       -- JSON [{"inboxId":uuid|null,"itemId":s,"snbt":s,"dataVersion":n,"quantity":n}]
+  applied TEXT,                -- JSON [n,...] parallel to payload; set when COMMITTED
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  CHECK ((state = 'PREPARED') = (resolved_at IS NULL))
+) STRICT;
+CREATE INDEX handoff_pending ON handoff_journal(account_id, state);
+CREATE TABLE inbox_items (
+  inbox_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  item_id TEXT NOT NULL,
+  item_snbt TEXT NOT NULL,
+  item_data_version INTEGER NOT NULL,
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  source TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('AVAILABLE','RESERVED','CLAIMED')),
+  handoff_id TEXT REFERENCES handoff_journal(handoff_id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK ((state = 'AVAILABLE') = (handoff_id IS NULL))
+) STRICT;
+CREATE INDEX inbox_account ON inbox_items(account_id, state, created_at);
+
+CREATE TABLE legacy_imports (
+  component TEXT PRIMARY KEY CHECK (component IN ('economy','shops','playerdata','daily_rewards','transactions')),
+  source_sha256 TEXT NOT NULL,
+  imported_at INTEGER NOT NULL,
+  report TEXT NOT NULL
+) STRICT;
+CREATE TABLE legacy_history (
+  history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  occurred_at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  description TEXT NOT NULL
+) STRICT;
+CREATE INDEX legacy_history_account ON legacy_history(account_id, occurred_at);
+```
+
+Invariants checked by `economy.LedgerVerifier` (startup runs 1 and 4; tests run all):
+1. `SUM(accounts.balance) = 0` (MINT holds minus the money supply).
+2. Every `ledger_tx` has entries with `SUM(delta) = 0` (zero-entry tx allowed only for `ADMIN_SET` no-op).
+3. Every account `balance` = its latest `balance_after` (0 if none).
+4. ESCROW balance = `SUM(stake)` of `OPEN` coinflips + `SUM(escrow_remaining)` of `OPEN` buy orders.
+
+## 7. Accounts and ledger — `com.simpleeconomy.economy` (economy lane)
+
+```java
+public final class SystemAccounts {
+    public static final UUID MINT   = UUID.fromString("00000000-0000-0000-0000-000000000001");  // may go negative
+    public static final UUID SINK   = UUID.fromString("00000000-0000-0000-0000-000000000002");  // taxes, fees, purchases from admin shops
+    public static final UUID ESCROW = UUID.fromString("00000000-0000-0000-0000-000000000003");  // coinflip stakes, buy orders
+    public static boolean isSystem(UUID id);
+}
+public final class EconomyService implements SimpleEconomyAPI {
+    public EconomyService(DbExecutor db, Supplier<EconomyConfig> config, Clock clock);
+    public void start() throws StorageException;   // blocking: system accounts, meta.currency_decimals (insert or must equal config), invariants 1+4, cache load
+    public Ledger ledger();
+    public EconomyCache cache();
+    public CompletableFuture<AccountResult> ensureAccount(UUID player, String name);     // login: create, rename, starting grant once
+    public CompletableFuture<TransactionResult> pay(UUID from, UUID to, long amount, UUID requestId);     // TRANSFER, minPayAmount
+    public CompletableFuture<TransactionResult> adminAdd(Optional<UUID> actor, UUID target, long amount, UUID requestId);
+    public CompletableFuture<TransactionResult> adminRemove(Optional<UUID> actor, UUID target, long amount, UUID requestId);
+    public CompletableFuture<TransactionResult> adminSet(Optional<UUID> actor, UUID target, long balance, UUID requestId);
+    public CompletableFuture<List<HistoryEntry>> history(UUID account, int page);   // ledger then legacy_history, newest first
+}
+public record AccountResult(TransactionResult.Status status, Optional<AccountSnapshot> account)
+public record HistoryEntry(Optional<UUID> transactionId, String kind, long delta, OptionalLong balanceAfter, String reason,
+        Optional<UUID> counterparty, long occurredAt)        // kind = TransactionType name or legacy kind
+public final class LedgerVerifier { public static List<String> verify(Connection c) throws SQLException; }   // empty = consistent
+public final class EconomyCache {
+    public Optional<AccountSnapshot> get(UUID player);
+    public Optional<AccountSnapshot> byName(String name);          // case-insensitive, last known names
+    public List<AccountSnapshot> top(int limit);                    // balance desc, then accountId asc
+    public long systemBalance(UUID systemAccount);
+}
+public final class Ledger {                                         // writer thread only, inside a Tx
+    public PostResult post(Tx tx, LedgerRequest request) throws SQLException;
+    public void ensureAccount(Tx tx, UUID player, Optional<String> name) throws SQLException;
+    public long balance(Tx tx, UUID account) throws SQLException;
+    public TransactionResult toResult(PostResult result, TransactionType type, long amount);
+}
+public record LedgerRequest(TransactionType type, String idempotencyKey, String reason, Optional<UUID> actor, List<Posting> postings)
+public record Posting(UUID account, long delta)
+public sealed interface PostResult {
+    record Committed(UUID transactionId, long txSeq, Map<UUID, Long> balancesAfter, boolean replayed) implements PostResult {}
+    record Rejected(TransactionResult.Status status, Optional<UUID> account) implements PostResult {}
+}
+```
+
+`Ledger.post` contract:
+- Postings are merged per account; non-zero sum or empty list (except `ADMIN_SET` no-op) → `IllegalArgumentException`.
+- Existing `idempotency_key`: equal `request_hash` → `Committed(replayed=true)` rebuilt from stored entries; else
+  `Rejected(IDEMPOTENCY_CONFLICT)`. `request_hash` = lowercase hex SHA-256 of
+  `type + "\n" + sorted("<account>:<delta>\n")`.
+- Debit of a missing account → `Rejected(ACCOUNT_NOT_FOUND)`; credit auto-creates a PLAYER account (`name NULL`).
+- Player result < 0 → `INSUFFICIENT_FUNDS`; player credit making balance > `maxBalance` → `LIMIT_EXCEEDED`;
+  ESCROW/SINK < 0 → `IllegalStateException` (bug). Overflow → `LIMIT_EXCEEDED`.
+- A rejection writes nothing. On commit it inserts `ledger_tx`, `ledger_entry` rows, updates `accounts.balance/updated_at`,
+  upserts `account_week_min` for player accounts (`iso_week` of `tx.now()` in UTC;
+  `min_balance = MIN(existing, balance_before, balance_after)`, a new row starts at `MIN(before, after)`) and registers
+  the cache publish hook.
+
+Starting grant: in `ensureAccount`, if `starting_granted = 0`: post `STARTING_GRANT` MINT→player with
+`startingBalance` (skipped when 0) and set `starting_granted = 1` in the same tx. Admin: `ADMIN_ADD` MINT→target,
+`ADMIN_REMOVE` target→SINK (`INSUFFICIENT_FUNDS` if short), `ADMIN_SET` posts the difference against MINT/SINK.
+
+## 8. Rewards — `com.simpleeconomy.rewards` (rewards lane)
+
+```java
+public final class InterestService {
+    public InterestService(DbExecutor db, EconomyService economy, Supplier<EconomyConfig> config, Clock clock);
+    public CompletableFuture<InterestRun> payCompletedWeek();      // previous ISO week (UTC); no back-pay of older weeks
+}
+public record InterestRun(String isoWeek, boolean alreadyCompleted, int paid, long totalPaid)
+public final class DailyRewardService {
+    public DailyRewardService(DbExecutor db, EconomyService economy, Supplier<EconomyConfig> config, Clock clock);
+    public CompletableFuture<DailyClaim> claim(UUID player);
+    public CompletableFuture<DailyStatus> status(UUID player);
+    public static int nextStreak(DailyStatus status, DailySettings settings);
+    public static long rewardFor(int streak, DailySettings settings);   // cycleRewards[(streak - 1) % size]
+}
+public record DailyClaim(DailyClaim.Status status, int streak, long reward, long milestoneBonus, Optional<TransactionResult> ledger)
+    enum Status { CLAIMED, ALREADY_CLAIMED, BUSY, UNAVAILABLE, FAILED }
+public record DailyStatus(int streak, int bestStreak, Optional<LocalDate> lastClaimDay, LocalDate today)
+public final class CoinflipService {
+    public CoinflipService(DbExecutor db, EconomyService economy, Supplier<EconomyConfig> config, Clock clock,
+                           RandomGenerator random, Consumer<CoinflipEvent> events);   // production: new SecureRandom()
+    public void start() throws StorageException;     // blocking: expire+refund overdue OPEN, load cache
+    public CompletableFuture<CoinflipResult> create(UUID creator, Optional<UUID> target, long stake, CoinSide side);
+    public CompletableFuture<CoinflipResult> accept(UUID acceptor, UUID challengeId);
+    public CompletableFuture<CoinflipResult> cancel(UUID creator, UUID challengeId);
+    public CompletableFuture<Integer> expireDue();
+    public List<CoinflipChallenge> openChallenges();
+}
+public enum CoinSide { HEADS, TAILS }
+public enum CoinflipState { OPEN, SETTLED, CANCELLED, EXPIRED }
+public record CoinflipChallenge(UUID challengeId, UUID creator, Optional<UUID> target, Optional<UUID> acceptor, long stake,
+        CoinSide creatorSide, CoinflipState state, Optional<CoinSide> outcome, Optional<UUID> winner, long fee,
+        long createdAt, long expiresAt, OptionalLong resolvedAt)
+public record CoinflipResult(CoinflipResult.Status status, Optional<CoinflipChallenge> challenge, Optional<TransactionResult> ledger)
+    enum Status { SUCCESS, DISABLED, INVALID_STAKE, INSUFFICIENT_FUNDS, TOO_MANY_OPEN, NOT_FOUND, NOT_OPEN,
+                  NOT_ALLOWED, BUSY, UNAVAILABLE, FAILED }
+public sealed interface CoinflipEvent {
+    record Settled(CoinflipChallenge challenge) implements CoinflipEvent {}
+    record Refunded(CoinflipChallenge challenge) implements CoinflipEvent {}
+}
+```
+
+- **Interest**: for each PLAYER account, `min = account_week_min(W)` if present else balance at start of W+1
+  (latest `balance_after` with `ledger_tx.created_at <` start of W+1, else 0). Skip if `min < minimumBalance` or
+  disabled. Pay `min(maxPayout, basisPoints(min, rateBps, FLOOR))` MINT→player, `INTEREST`, key `interest:<player>:<W>`.
+  Process in chunks of ≤ 200 accounts per write; `interest_runs` row marks start and completion. Triggered at startup and
+  every 6000 ticks.
+- **Daily**: day = `LocalDate.now(clock.withZone(daily.zone))`. Same day → `ALREADY_CLAIMED`; previous day →
+  `streak + 1`; otherwise `resetOnMissedDay ? 1 : streak + 1`. One tx: upsert `daily_rewards`, post `DAILY_REWARD`
+  MINT→player for `rewardFor(streak) + milestoneBonuses.getOrDefault(streak, 0)`, key `daily:<player>:<yyyy-MM-dd>`.
+- **Coinflip**: `create` = insert OPEN row + post `COINFLIP_ESCROW` creator→ESCROW in one tx.
+  `accept` = one tx: `UPDATE ... SET state='SETTLED', acceptor_id, outcome, winner_id, fee, resolved_at WHERE
+  challenge_id=? AND state='OPEN' AND expires_at>now` (0 rows → `NOT_OPEN`), outcome drawn from `random` inside the tx,
+  post `COINFLIP_ESCROW` acceptor→ESCROW, then `COINFLIP_PAYOUT` ESCROW→winner `2*stake - fee`, ESCROW→SINK `fee`
+  (`fee = basisPoints(2*stake, houseFeeBps, FLOOR)`). The creator cannot accept; a targeted challenge accepts only its
+  target (`NOT_ALLOWED`). `cancel` (creator) and expiry: conditional OPEN→CANCELLED/EXPIRED + `COINFLIP_REFUND`
+  ESCROW→creator. Events fire on the main thread after commit; the animation (§12.4) starts only from `Settled`, so
+  the result is durable before anything is shown.
+
+## 9. Legacy migration — `com.simpleeconomy.migration` (legacy lane, MC allowed)
+
+```java
+public final class LegacySavedDataImporter {
+    public LegacySavedDataImporter(DbExecutor db, EconomyService economy, HolderLookup.Provider registries,
+                                   Path worldDataDir, Supplier<EconomyConfig> config, Clock clock);
+    public CompletableFuture<ImportReport> run(boolean dryRun);
+}
+public record ImportReport(boolean dryRun, List<ComponentReport> components, List<String> discrepancies)
+public record ComponentReport(String component, boolean alreadyImported, int records, int imported, int skipped, long totalMinor)
+```
+Sources (`worldDataDir = <world>/data`): `simpleeconomy_economy.dat`, `simpleeconomy_shops.dat`,
+`simpleeconomy_playerdata.dat`, `simpleeconomy_daily_rewards.dat`, `simpleeconomy_transactions.dat` (formats at
+`git show 52a4995:src/main/java/com/simpleeconomy/data/*`). Rules: doubles → `BigDecimal.valueOf(d)` → `Money.fromDecimal`
+exact, else `HALF_EVEN` with a discrepancy line; a component is skipped when its `legacy_imports` row exists; a real run
+first calls `db.backup(<db>.pre-legacy-<timestamp>.bak)`; each component commits in one tx with its `legacy_imports` row.
+Balances → `LEGACY_IMPORT` MINT→player, key `legacy:balance:<player>`, and `starting_granted = 1`. Shops/items → `shops`,
+`listings` (ItemKey from the raw NBT via `InventoryItemCodec.encodeTag`, so stacks of missing mods are kept, never
+dropped), favorites → `favorite_shops`. Daily streaks → `daily_rewards`. History → `legacy_history`.
+`receivedStartingBalance` → `starting_granted = 1`. Offline-sale summaries are reported only.
+
+## 10. Inventory handoff and inbox
+
+### 10.1 Pure model — `com.simpleeconomy.inventory` (inventory lane)
+
+```java
+public record ItemKey(String itemId, String snbt, int dataVersion)          // opaque; equality = all fields
+public record ItemLine(ItemKey item, long quantity)                        // quantity > 0
+public record TakeRequest(ItemKey item, long quantity, OptionalInt preferredSlot)
+public record HandoffMarker(UUID handoffId, HandoffDirection direction, List<ItemLine> lines)
+public enum HandoffDirection { TO_PLAYER, FROM_PLAYER }
+public enum HandoffState { PREPARED, COMMITTED, ABORTED, RETURNED_TO_INBOX }
+public enum InboxSource { MARKET_PURCHASE, BUY_ORDER_FILL, LISTING_REMOVED, LISTING_WITHDRAW, HANDOFF_RETURN, LEGACY_IMPORT, ADMIN }
+public enum InboxState { AVAILABLE, RESERVED, CLAIMED }
+public record InboxEntry(UUID inboxId, UUID account, ItemKey item, long quantity, InboxSource source, String sourceRef,
+        InboxState state, long createdAt)
+public final class PersistException extends Exception
+
+public interface PlayerInventoryPort {                    // main thread only; implemented by ui.InventoryPort
+    UUID playerId();
+    boolean isOnline();                                   // this instance is the live, connected player
+    long count(ItemKey item);
+    boolean takeAndPersist(UUID handoffId, List<TakeRequest> requests) throws PersistException;
+    List<Long> giveAndPersist(UUID handoffId, List<ItemLine> lines) throws PersistException;
+    List<HandoffMarker> markers();
+    void clearMarker(UUID handoffId);
+}
+
+public final class HandoffService {
+    public HandoffService(DbExecutor db, Executor mainThread, Clock clock, Consumer<InboxEvent> events);
+    public UUID addToInbox(Tx tx, UUID account, ItemLine line, InboxSource source, String sourceRef) throws SQLException;
+    public <R> CompletableFuture<DepositResult<R>> depositFromPlayer(PlayerInventoryPort player, String purpose,
+            List<TakeRequest> takes, DepositEffect<R> effect);
+    public CompletableFuture<ClaimResult> claim(PlayerInventoryPort player, List<UUID> inboxIds);   // empty = all AVAILABLE
+    public CompletableFuture<List<InboxEntry>> inbox(UUID account);                                   // AVAILABLE, oldest first
+    public CompletableFuture<RecoveryReport> recover(PlayerInventoryPort player);                     // login, inbox open
+}
+@FunctionalInterface public interface DepositEffect<R> {
+    DepositDecision<R> apply(Tx tx, UUID handoffId, List<ItemLine> taken) throws SQLException;
+}
+public record DepositDecision<R>(boolean accepted, Optional<R> value)
+public record DepositResult<R>(DepositResult.Status status, Optional<R> value, List<ItemLine> returnedToInbox)
+    enum Status { ACCEPTED, RETURNED_TO_INBOX, ITEMS_MISSING, PLAYER_OFFLINE, IN_PROGRESS, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
+public record ClaimResult(ClaimResult.Status status, List<ItemLine> delivered, List<ItemLine> remaining)
+    enum Status { CLAIMED, PARTIAL, NOTHING_TO_CLAIM, NO_SPACE, PLAYER_OFFLINE, IN_PROGRESS, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
+public record RecoveryReport(int committed, int aborted, int returnedToInbox, int markersCleared)
+public sealed interface InboxEvent { record ItemsAdded(UUID account, int lines) implements InboxEvent {} }
+```
+
+### 10.2 Invariant and principle
+Every item unit is in exactly one place: a player file, a listing's `stock`, an `AVAILABLE`/`RESERVED` inbox row, or
+consumed (admin unlimited sale/buyback). **The player file is written durably before the DB commit that depends on it**,
+and the player file carries a marker naming the handoff, so recovery can always decide which side won. At most one
+handoff per player is in flight (`IN_PROGRESS` otherwise); `recover` skips in-flight handoffs.
+
+### 10.3 DB → player (`claim`; every delivery goes through the inbox)
+1. Write A: mark requested `AVAILABLE` rows `RESERVED` with `handoff_id`; insert journal `TO_PLAYER/PREPARED` with payload.
+2. Main thread: offline → write `ABORTED` (rows back to `AVAILABLE`). Else `applied = giveAndPersist(id, lines)`: inserts what
+   fits (never drops), stores marker `{id, TO_PLAYER, applied}`, writes the player file durably. `PersistException` → adapter
+   already rolled memory back → write `ABORTED`.
+3. Write B (conditional `WHERE state='PREPARED'`): fully applied rows → `CLAIMED`; partly applied → `quantity -= applied`,
+   `AVAILABLE`, `handoff_id NULL`; untouched → `AVAILABLE`; journal `COMMITTED`, `applied` stored. Then main thread
+   `clearMarker(id)`.
+
+### 10.4 Player → DB (`depositFromPlayer`: listing stock, restock, buy-order fill, buyback)
+1. Write A: insert journal `FROM_PLAYER/PREPARED` with the requested lines.
+2. Main thread: `takeAndPersist(id, takes)` removes exactly the requested items (never from the cursor stack), stores marker
+   `{id, FROM_PLAYER, taken}`, writes the player file durably. `false` → write `ABORTED`, `ITEMS_MISSING`.
+3. Write B (conditional on `PREPARED`): `effect.apply(tx, id, taken)`. Accepted → journal `COMMITTED`. Not accepted →
+   `addToInbox(..., HANDOFF_RETURN, id)` for every line, journal `RETURNED_TO_INBOX`. An effect must decide rejection
+   before writing anything. Then main thread `clearMarker(id)`. A `BUSY` B is retried on the next main-thread tick, up to
+   5 times, then left to recovery.
+
+### 10.5 Recovery (`recover`, called after login and when the inbox opens)
+For each `PREPARED` journal row of the player not in flight, and each marker:
+
+| journal | marker | action |
+|---|---|---|
+| TO_PLAYER PREPARED | present | B with marker's `applied` → `COMMITTED` |
+| TO_PLAYER PREPARED | absent | → `ABORTED`, rows `AVAILABLE` |
+| FROM_PLAYER PREPARED | present | marker lines → inbox `HANDOFF_RETURN`, → `RETURNED_TO_INBOX` (effect is never replayed) |
+| FROM_PLAYER PREPARED | absent | → `ABORTED` |
+| none | FROM_PLAYER present | insert journal `RETURNED_TO_INBOX` + inbox rows (PK makes it idempotent) |
+| terminal | present | `clearMarker` |
+
+### 10.6 MC adapter — `ui/Inventory*.java` (inventory lane)
+```java
+public final class InventoryPort implements PlayerInventoryPort { public static InventoryPort of(ServerPlayer player); }
+public final class InventoryItemCodec {
+    public static ItemKey encode(ItemStack stack, HolderLookup.Provider registries);   // count forced to 1
+    public static ItemKey encodeTag(CompoundTag rawItemTag, int dataVersion);         // no registry decode; count forced to 1
+    public static ItemStack decode(ItemKey key, HolderLookup.Provider registries, int count) throws ItemDecodeException; // DataFixer upgrade when dataVersion is older
+    public static String displayName(ItemKey key, HolderLookup.Provider registries);
+}
+public final class ItemDecodeException extends Exception          // ui package; undecodable rows are kept, shown as "Unknown item"
+public final class InventoryEvents { static void onClone(PlayerEvent.Clone e); }   // copies marker tag, all clone reasons
+```
+- `snbt` = `ItemStack.save(registries)` with `count` 1, rendered as compact SNBT with recursively sorted keys
+  (deterministic for equal stacks); `itemId` = registry id; `dataVersion` = current world data version.
+- Markers live in `player.getPersistentData()` under `"simpleeconomy:handoffs"` (list of `{id, dir, lines}`).
+- Durable save: `player.saveWithoutId(new CompoundTag())` → `NbtIo.writeCompressed` to
+  `<world>/playerdata/<uuid>.dat.se-tmp`, `FileChannel.force(true)`, `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` onto
+  `<uuid>.dat` (`server.getWorldPath(LevelResource.PLAYER_DATA_DIR)`). On any failure undo the in-memory change exactly and
+  throw `PersistException`. No access transformer or mixin is needed.
+
+## 11. Market — `com.simpleeconomy.market` (market lane)
+
+```java
+public final class MarketService {
+    public MarketService(DbExecutor db, EconomyService economy, HandoffService handoffs, Supplier<EconomyConfig> config,
+                         Clock clock, Consumer<MarketEvent> events);
+    public void start() throws StorageException;
+    public MarketView view();
+    public CompletableFuture<MarketResult<ShopRecord>> openShop(UUID owner, String name);          // idempotent create
+    public CompletableFuture<MarketResult<ShopRecord>> renameShop(UUID owner, String name);
+    public CompletableFuture<MarketResult<ShopRecord>> buyExtraSlot(UUID owner, UUID requestId);
+    public CompletableFuture<MarketResult<ListingRecord>> createListing(PlayerInventoryPort seller, ItemKey item,
+            String displayName, MarketCategory category, long quantity, long unitPrice);
+    public CompletableFuture<MarketResult<ListingRecord>> restock(PlayerInventoryPort seller, UUID listingId, long quantity);
+    public CompletableFuture<MarketResult<ListingRecord>> changePrice(UUID actor, UUID listingId, long expectedRevision, long unitPrice);
+    public CompletableFuture<MarketResult<ListingRecord>> withdrawStock(UUID actor, UUID listingId, long quantity);   // to inbox
+    public CompletableFuture<MarketResult<ListingRecord>> removeListing(UUID actor, UUID listingId, long expectedRevision);
+    public CompletableFuture<MarketResult<ListingRecord>> feature(UUID owner, UUID listingId, UUID requestId);
+    public CompletableFuture<MarketResult<Purchase>> purchase(UUID buyer, UUID listingId, long expectedRevision,
+            long expectedUnitPrice, long quantity, UUID requestId);
+    public CompletableFuture<MarketResult<Boolean>> setFavorite(UUID player, UUID shopId, boolean favorite);
+    public CompletableFuture<MarketResult<BuyOrderRecord>> placeBuyOrder(UUID buyer, ItemKey item, String displayName,
+            MarketCategory category, long quantity, long unitPrice);
+    public CompletableFuture<MarketResult<BuyOrderRecord>> fillBuyOrder(PlayerInventoryPort seller, UUID orderId,
+            long expectedRevision, long expectedUnitPrice, long quantity);
+    public CompletableFuture<MarketResult<BuyOrderRecord>> cancelBuyOrder(UUID buyer, UUID orderId);
+    public CompletableFuture<MarketResult<ShopRecord>> createAdminShop(UUID admin, String name);
+    public CompletableFuture<MarketResult<ListingRecord>> upsertAdminListing(UUID admin, UUID shopId, Optional<UUID> listingId,
+            long expectedRevision, ItemKey item, String displayName, MarketCategory category, OptionalLong stock,
+            long unitPrice, OptionalLong buybackUnitPrice, OptionalLong buybackBudget);   // expectedRevision ignored on create
+    public CompletableFuture<MarketResult<Buyback>> sellToBuyback(PlayerInventoryPort seller, UUID listingId,
+            long expectedRevision, long expectedBuybackUnitPrice, long quantity);
+}
+public interface MarketView {
+    Page<ListingRecord> search(MarketQuery query);
+    Optional<ShopRecord> shop(UUID shopId);
+    Optional<ShopRecord> shopOf(UUID owner);
+    List<ShopRecord> shops();
+    Optional<ListingRecord> listing(UUID listingId);
+    List<ListingRecord> listingsOf(UUID shopId);          // ACTIVE
+    List<ListingRecord> featured(long now);
+    List<BuyOrderRecord> openBuyOrders();
+    Set<UUID> favorites(UUID player);
+}
+public record MarketQuery(UUID viewer, Optional<MarketCategory> category, String search, MarketSort sort,
+        Optional<UUID> shopId, boolean favoritesOnly, int page, int pageSize)
+public record Page<T>(List<T> items, int page, int pageCount)
+public record ShopRecord(UUID shopId, ShopKind kind, Optional<UUID> owner, String name, String description, int extraSlots,
+        long createdAt, long updatedAt)
+public record ListingRecord(UUID listingId, UUID shopId, ItemKey item, String displayName, MarketCategory category,
+        long unitPrice, OptionalLong stock, OptionalLong buybackUnitPrice, OptionalLong buybackBudget, ListingState state,
+        long revision, OptionalLong featuredUntil, long totalSold, long createdAt, long updatedAt)
+public record BuyOrderRecord(UUID orderId, UUID buyer, ItemKey item, String displayName, MarketCategory category,
+        long unitPrice, long quantityTotal, long quantityFilled, long escrowRemaining, BuyOrderState state, long revision,
+        long createdAt, long updatedAt)
+public record Purchase(UUID listingId, long quantity, long totalPrice, long tax, List<UUID> inboxIds, TransactionResult ledger)
+public record Buyback(UUID listingId, long quantity, long totalPaid, TransactionResult ledger)
+public record MarketResult<T>(MarketStatus status, Optional<T> value)   // on STALE_TERMS/OUT_OF_STOCK value = current record
+public enum MarketStatus { SUCCESS, NOT_FOUND, NOT_OWNER, STALE_TERMS, OUT_OF_STOCK, INSUFFICIENT_FUNDS, LIMIT_EXCEEDED,
+    NO_FREE_SLOT, FEATURE_LIMIT, BUDGET_EXHAUSTED, ITEMS_MISSING, INVALID, DISABLED, IN_PROGRESS, BUSY, UNAVAILABLE, FAILED }
+public enum ShopKind { PLAYER, ADMIN }
+public enum ListingState { ACTIVE, REMOVED }
+public enum BuyOrderState { OPEN, FILLED, CANCELLED }
+public enum MarketSort { NEWEST, PRICE_LOW, PRICE_HIGH, NAME, BEST_SELLING }
+public enum MarketCategory { BUILDING, NATURE, REDSTONE, TOOLS, COMBAT, FOOD, BREWING, ENCHANTING, INGREDIENTS, MISC }
+public sealed interface MarketEvent {
+    record Sale(UUID seller, UUID buyer, UUID listingId, String displayName, long quantity, long netIncome) implements MarketEvent {}
+    record BuyOrderFilled(UUID buyer, UUID orderId, String displayName, long quantity) implements MarketEvent {}
+}
+```
+
+Rules:
+- Listing IDs are stable. `revision` increments on price, buyback, stock-mode, item or state changes, **not** on stock or
+  `total_sold` changes. `purchase`/`fillBuyOrder`/`sellToBuyback` succeed only if revision and price equal the expected
+  values (else `STALE_TERMS`). Stock is decremented with `UPDATE ... SET stock = stock - ? WHERE listing_id = ? AND
+  revision = ? AND unit_price = ? AND state = 'ACTIVE' AND (stock IS NULL OR stock >= ?)`.
+- Purchase, one tx: stock debit, `total_sold += q`, ledger, `addToInbox(buyer, MARKET_PURCHASE, listingId)`. Player shop:
+  buyer −total, seller +(total − tax), SINK +tax, `tax = basisPoints(total, salesTaxBps, FLOOR)`. Admin shop: buyer −total,
+  SINK +total. Key `market:purchase:<requestId>`. Own listing → `INVALID`. The UI then calls `handoffs.claim` for the
+  returned `inboxIds` when the buyer is online.
+- Slots: `ACTIVE` player listings ≤ `baseSlots + extra_slots`, `extra_slots ≤ maxExtraSlots`; slot purchase player→SINK
+  `extraSlotPrice`, key `shop:slot:<requestId>`. Featured: player→SINK `featuredPrice`, `featured_until = now +
+  featuredDurationSeconds*1000`, at most `maxFeaturedListings` concurrently featured, key `shop:feature:<requestId>`.
+- `createListing`/`restock`/`fillBuyOrder`/`sellToBuyback` use `depositFromPlayer`; the effect re-checks terms and stock
+  limits (`maxListingStock`) in the tx and rejects (→ items to inbox) when stale.
+- Remove listing: remaining stock → owner inbox `LISTING_REMOVED`, `stock = 0`, `REMOVED`. Withdraw: inbox `LISTING_WITHDRAW`.
+- Buy orders: place = insert + `BUY_ORDER_ESCROW` buyer→ESCROW `unitPrice*quantity`, key `order:<orderId>:escrow`, at most
+  `maxOpenBuyOrders` OPEN per buyer. Fill: ESCROW −`q*unitPrice`, seller +(that − tax), SINK +tax, items → buyer inbox
+  `BUY_ORDER_FILL`, key `order:<orderId>:fill:<handoffId>`. Cancel: escrow remainder ESCROW→buyer, key `order:<orderId>:refund`.
+- Buyback: MINT→seller `q*buybackUnitPrice`, budget −= paid (`BUDGET_EXHAUSTED` if short), limited stock += q, unlimited
+  → items consumed. Key `market:buyback:<handoffId>`.
+- Search: case-insensitive substring of `displayName` or `itemId`; favorites filter uses `favorite_shops`; featured first
+  within `NEWEST`. Admin operations trust the caller to have checked `Permissions.ADMIN_SHOP`.
+
+## 12. UI — `com.simpleeconomy.ui` (MC; vanilla containers only, no client mod, no mixins)
+
+### 12.1 Framework (menus lane)
+```java
+public interface MenuView {
+    Component title();
+    int rows();                                           // 1..6
+    void draw(MenuCanvas canvas);                         // main thread
+    default void clickPlayerInventory(MenuClick click) {}
+    default void closed(ServerPlayer player) {}
+}
+public interface MenuCanvas {
+    void set(int slot, ItemStack icon, Consumer<MenuClick> onClick);
+    void set(int slot, ItemStack icon);
+    void fill(ItemStack filler);
+    ServerPlayer viewer();
+}
+public record MenuClick(ServerPlayer player, int slot, ClickKind kind)
+public enum ClickKind { LEFT, RIGHT, SHIFT_LEFT, SHIFT_RIGHT }
+public final class ServerMenu extends ChestMenu {
+    public static void open(ServerPlayer player, MenuView view);   // redraws in place if same rows and title, else reopens
+    public static void redraw(ServerPlayer player);                // no-op unless a ServerMenu is open
+    public MenuView view();
+}
+public final class AnvilInputMenu {
+    public static void open(ServerPlayer player, Component title, String initialText,
+                            Function<String, Optional<Component>> validator,    // error text or empty when valid
+                            Consumer<String> onSubmit, Runnable onCancel);      // zero XP cost
+}
+public final class Icons {
+    public static ItemStack button(ItemLike item, Component name, List<Component> lore);
+    public static ItemStack head(UUID owner, String name, Component title, List<Component> lore);   // cached ResolvableProfile
+    public static ItemStack filler();
+}
+public final class Feedback {
+    public static void success(ServerPlayer p, Component msg);
+    public static void error(ServerPlayer p, Component msg);
+    public static void info(ServerPlayer p, Component msg);
+    public static void actionBar(ServerPlayer p, Component msg);
+    public static void click(ServerPlayer p);
+}
+```
+`ServerMenu.clicked` cancels everything except `PICKUP`/`QUICK_MOVE` mapped to `ClickKind`; swap, clone, throw,
+quick-craft (drag) and pickup-all are refused; `stillValid` checks the player is alive and connected; the carried stack is
+never touched. Async results re-enter through the main thread, check `player.hasDisconnected()` and the open view, then
+`redraw`.
+
+### 12.2 Entry points (static, main thread)
+| Class | Method | Lane |
+|---|---|---|
+| `HubScreen` | `open(ServerPlayer)` — `/menu` | hub |
+| `DailyScreen` | `open(ServerPlayer)` — `/daily` | hub |
+| `CoinflipLobbyScreen` | `open(ServerPlayer)` — `/coinflip` | hub |
+| `CoinflipAnimator` | `play(MinecraftServer, CoinflipChallenge)`, `tick(MinecraftServer)` | hub |
+| `MarketScreen` | `open(ServerPlayer)` — `/shops`; `openShop(ServerPlayer, UUID shopId)` — `/shop <player>` | shopui |
+| `ShopManageScreen` | `open(ServerPlayer)` — `/shop` | shopui |
+| `InboxScreen` | `open(ServerPlayer)` — `/inbox` | shopui |
+| `MarketCategories` | `MarketCategory classify(ItemStack)` | shopui |
+
+### 12.3 Screens
+Shop UI: browse/featured/favorites/categories/sort, anvil search and rename, confirm buy 1/16/64/custom with stale-terms
+re-confirm (show the new price), selling, slots, featuring, admin listings and buyback, buy orders, inbox claim single/all.
+Each confirm screen creates one `requestId` reused on repeated clicks.
+
+### 12.4 Hub, daily, coinflip
+Hub links all screens. Daily shows the cycle calendar from `DailySettings` + `DailyStatus`. Coinflip lobby lists
+`openChallenges()`; `CoinflipAnimator.play` is invoked from `CoinflipEvent.Settled` only, animates over
+`animationTicks` on the server tick, then shows the already-settled result with chat (clickable rematch) and ActionBar.
+
+## 13. Commands and lifecycle — `com.simpleeconomy.command` (commands lane)
+
+### 13.1 Runtime
+```java
+public final class EconomyRuntime {
+    public static Optional<EconomyRuntime> current();
+    public static EconomyRuntime require();              // IllegalStateException
+    static EconomyRuntime start(MinecraftServer server) throws Exception;
+    void stop();
+    public MinecraftServer server();
+    public Executor mainThread();
+    public Clock clock();
+    public ConfigService config();
+    public DbExecutor db();
+    public EconomyService economy();
+    public HandoffService handoffs();
+    public MarketService market();
+    public DailyRewardService daily();
+    public CoinflipService coinflip();
+    public InterestService interest();
+    public LegacySavedDataImporter legacyImporter();
+}
+public final class Permissions {                         // NeoForge PermissionAPI nodes, registered in PermissionGatherEvent.Nodes
+    public static final PermissionNode<Boolean> USE, PAY, BALANCE_OTHERS, SHOP, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
+    public static boolean check(ServerPlayer player, PermissionNode<Boolean> node);
+}
+```
+Player nodes default true; `ADMIN*`, `RELOAD`, `IMPORT` default to permission level 2; console always allowed.
+
+### 13.2 Startup (`ServerStartingEvent`), fail closed
+1. `ConfigService.load(<server dir>/config/simpleeconomy/config.json)`
+2. `DbExecutor.open(server.getWorldPath(LevelResource.ROOT).resolve("data/simpleeconomy/economy.sqlite"), cfg.storage(), mainThread, Clock.systemUTC())`
+3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`
+4. `interest.payCompletedWeek()` (async), then `ApiInstaller.install(economy)`.
+
+Any exception: log ERROR, close what opened, no runtime. Commands still register and reply "Economy unavailable".
+
+### 13.3 Events and ticks
+- `mainThread`: `server.execute(r)` while running; after `ServerStoppingEvent` runs `r` inline on the calling thread
+  (game-facing callbacks must check `player.hasDisconnected()`).
+- `PlayerLoggedInEvent`: `economy.ensureAccount(id, name)` → `handoffs.recover(InventoryPort.of(player))` → inbox notice.
+- `PlayerEvent.Clone`: `InventoryEvents.onClone`.
+- `ServerTickEvent.Post`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
+  `interest.payCompletedWeek()` every 6000 ticks.
+- Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
+- `ServerStoppingEvent`: `ApiInstaller.uninstall(economy)`, close open `ServerMenu`s, stop accepting new UI actions.
+- `ServerStoppedEvent`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
+
+### 13.4 Commands
+`/menu`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,
+`/inbox`, `/daily`, `/coinflip [<amount> [heads|tails] [player]] | accept <id> | cancel <id>`,
+`/eco add|remove|set <player> <amount>`, `/eco import-legacy [--dry-run]`, `/simpleeconomy reload`. Amounts parse with
+`Money.parse`; offline players resolve through `EconomyCache.byName`. Each command execution uses a fresh `requestId`.
+
+## 14. Idempotency key registry
+
+| Type | Key |
+|---|---|
+| API calls | `api:<callerKey>` |
+| STARTING_GRANT | `start:<player>` |
+| TRANSFER (`/pay`) | `pay:<requestId>` |
+| ADMIN_ADD / REMOVE / SET | `admin:<requestId>` |
+| DAILY_REWARD | `daily:<player>:<yyyy-MM-dd>` |
+| INTEREST | `interest:<player>:<yyyy-Www>` |
+| COINFLIP_ESCROW | `coinflip:<id>:escrow:creator`, `coinflip:<id>:escrow:acceptor` |
+| COINFLIP_PAYOUT / REFUND | `coinflip:<id>:payout`, `coinflip:<id>:refund` |
+| MARKET_PURCHASE | `market:purchase:<requestId>` |
+| MARKET_BUYBACK | `market:buyback:<handoffId>` |
+| BUY_ORDER_ESCROW / FILL / REFUND | `order:<orderId>:escrow`, `order:<orderId>:fill:<handoffId>`, `order:<orderId>:refund` |
+| SHOP_SLOT / FEATURE_PURCHASE | `shop:slot:<requestId>`, `shop:feature:<requestId>` |
+| LEGACY_IMPORT | `legacy:balance:<player>` |
+
+## 15. Testing conventions
+Pure lanes test against a real SQLite file in a JUnit `@TempDir` with `DbExecutor.open(..., Runnable::run,
+Clock.fixed(...))`, assert `LedgerVerifier.verify` is empty after every scenario, and use a fake `PlayerInventoryPort`
+that can "crash" between steps (drop in-memory state, keep the last persisted state) for handoff tests.
