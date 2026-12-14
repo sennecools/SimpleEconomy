@@ -1,0 +1,193 @@
+package com.simpleeconomy.command;
+
+import com.simpleeconomy.SimpleEconomy;
+import com.simpleeconomy.api.internal.ApiInstaller;
+import com.simpleeconomy.config.ConfigService;
+import com.simpleeconomy.economy.EconomyService;
+import com.simpleeconomy.inventory.HandoffService;
+import com.simpleeconomy.market.MarketService;
+import com.simpleeconomy.migration.LegacySavedDataImporter;
+import com.simpleeconomy.rewards.CoinflipService;
+import com.simpleeconomy.rewards.DailyRewardService;
+import com.simpleeconomy.rewards.InterestService;
+import com.simpleeconomy.storage.DbExecutor;
+import com.simpleeconomy.storage.StorageException;
+import com.simpleeconomy.ui.ServerMenu;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelResource;
+
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.Executor;
+
+/** Everything that lives from server start to server stop. */
+public final class EconomyRuntime {
+
+    private static volatile EconomyRuntime current;
+
+    private final MinecraftServer server;
+    private final MainThreadExecutor mainThread;
+    private final Clock clock;
+    private final ConfigService config;
+    private final DbExecutor db;
+    private final EconomyService economy;
+    private final HandoffService handoffs;
+    private final MarketService market;
+    private final DailyRewardService daily;
+    private final CoinflipService coinflip;
+    private final InterestService interest;
+    private final LegacySavedDataImporter legacyImporter;
+    private boolean stopping;
+
+    private EconomyRuntime(MinecraftServer server, MainThreadExecutor mainThread, Clock clock, ConfigService config,
+            DbExecutor db) throws StorageException {
+        this.server = server;
+        this.mainThread = mainThread;
+        this.clock = clock;
+        this.config = config;
+        this.db = db;
+        economy = new EconomyService(db, config::current, clock);
+        economy.start();
+        Notifications notifications = new Notifications(server, mainThread, economy);
+        handoffs = new HandoffService(db, mainThread.nextTick(), clock, notifications::inbox);
+        market = new MarketService(db, economy, handoffs, config::current, clock, notifications::market);
+        market.start();
+        coinflip = new CoinflipService(db, economy, config::current, clock, new SecureRandom(), notifications::coinflip);
+        coinflip.start();
+        daily = new DailyRewardService(db, economy, config::current, clock);
+        interest = new InterestService(db, economy, config::current, clock);
+        Path worldData = server.getWorldPath(LevelResource.ROOT).resolve("data");
+        legacyImporter = new LegacySavedDataImporter(db, economy, server.registryAccess(), worldData, config::current, clock);
+    }
+
+    public static Optional<EconomyRuntime> current() {
+        return Optional.ofNullable(current);
+    }
+
+    public static EconomyRuntime require() {
+        EconomyRuntime runtime = current;
+        if (runtime == null) {
+            throw new IllegalStateException("SimpleEconomy is not running");
+        }
+        return runtime;
+    }
+
+    static EconomyRuntime start(MinecraftServer server) throws Exception {
+        if (current != null) {
+            throw new IllegalStateException("SimpleEconomy is already running");
+        }
+        MainThreadExecutor mainThread = MainThreadExecutor.forServer(server);
+        Clock clock = Clock.systemUTC();
+        ConfigService config = ConfigService.load(server.getServerDirectory().resolve("config/simpleeconomy/config.json"));
+        Path database = server.getWorldPath(LevelResource.ROOT).resolve("data/simpleeconomy/economy.sqlite");
+        DbExecutor db = DbExecutor.open(database, config.current().storage(), mainThread, clock);
+        try {
+            EconomyRuntime runtime = new EconomyRuntime(server, mainThread, clock, config, db);
+            runtime.payInterest();
+            ApiInstaller.install(runtime.economy);
+            current = runtime;
+            return runtime;
+        } catch (Throwable failure) {
+            db.close();
+            mainThread.close();
+            throw failure;
+        }
+    }
+
+    /** Withdraws the public API and menus and runs the callbacks queued so far; later ones wait for {@link #stop()}. */
+    void beginStopping() {
+        if (stopping) {
+            return;
+        }
+        stopping = true;
+        ApiInstaller.uninstall(economy);
+        for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
+            if (player.containerMenu instanceof ServerMenu) {
+                player.closeContainer();
+            }
+        }
+        mainThread.beginStopping();
+    }
+
+    void stop() {
+        beginStopping();
+        Duration timeout = Duration.ofSeconds(config.current().storage().shutdownTimeoutSeconds());
+        if (!db.shutdown(timeout)) {
+            SimpleEconomy.LOGGER.error("Database did not drain within {}; queued operations were abandoned", timeout);
+        }
+        mainThread.close();
+        current = null;
+    }
+
+    void tick() {
+        mainThread.tick();
+    }
+
+    boolean stopping() {
+        return stopping;
+    }
+
+    void payInterest() {
+        interest.payCompletedWeek().whenComplete((run, failure) -> {
+            if (failure != null) {
+                SimpleEconomy.LOGGER.warn("Weekly interest run failed", failure);
+            } else if (!run.alreadyCompleted() && run.paid() > 0) {
+                SimpleEconomy.LOGGER.info("Paid interest for {} to {} accounts, total {}",
+                        run.isoWeek(), run.paid(), economy.format(run.totalPaid()));
+            }
+        });
+    }
+
+    public MinecraftServer server() {
+        return server;
+    }
+
+    public Executor mainThread() {
+        return mainThread;
+    }
+
+    public Clock clock() {
+        return clock;
+    }
+
+    public ConfigService config() {
+        return config;
+    }
+
+    public DbExecutor db() {
+        return db;
+    }
+
+    public EconomyService economy() {
+        return economy;
+    }
+
+    public HandoffService handoffs() {
+        return handoffs;
+    }
+
+    public MarketService market() {
+        return market;
+    }
+
+    public DailyRewardService daily() {
+        return daily;
+    }
+
+    public CoinflipService coinflip() {
+        return coinflip;
+    }
+
+    public InterestService interest() {
+        return interest;
+    }
+
+    public LegacySavedDataImporter legacyImporter() {
+        return legacyImporter;
+    }
+}

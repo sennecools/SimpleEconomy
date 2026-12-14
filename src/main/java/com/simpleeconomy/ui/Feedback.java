@@ -1,0 +1,41 @@
+package com.simpleeconomy.ui;
+
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+
+/** Chat, action bar and sound feedback; main thread only. */
+public final class Feedback {
+    private Feedback() {
+    }
+
+    public static void success(ServerPlayer p, Component msg) {
+        p.sendSystemMessage(Component.empty().withStyle(ChatFormatting.GREEN).append(msg));
+        play(p, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.2f);
+    }
+
+    public static void error(ServerPlayer p, Component msg) {
+        p.sendSystemMessage(Component.empty().withStyle(ChatFormatting.RED).append(msg));
+        play(p, SoundEvents.VILLAGER_NO, 0.5f, 1.0f);
+    }
+
+    public static void info(ServerPlayer p, Component msg) {
+        p.sendSystemMessage(msg);
+        play(p, SoundEvents.NOTE_BLOCK_CHIME.value(), 0.4f, 1.5f);
+    }
+
+    public static void actionBar(ServerPlayer p, Component msg) {
+        p.displayClientMessage(msg, true);
+    }
+
+    public static void click(ServerPlayer p) {
+        play(p, SoundEvents.UI_BUTTON_CLICK.value(), 0.3f, 1.0f);
+    }
+
+    private static void play(ServerPlayer p, SoundEvent sound, float volume, float pitch) {
+        p.playNotifySound(sound, SoundSource.PLAYERS, volume, pitch);
+    }
+}

@@ -445,7 +445,8 @@ public final class EconomyService implements SimpleEconomyAPI {
     public CompletableFuture<TransactionResult> adminAdd(Optional<UUID> actor, UUID target, long amount, UUID requestId);
     public CompletableFuture<TransactionResult> adminRemove(Optional<UUID> actor, UUID target, long amount, UUID requestId);
     public CompletableFuture<TransactionResult> adminSet(Optional<UUID> actor, UUID target, long balance, UUID requestId);
-    public CompletableFuture<List<HistoryEntry>> history(UUID account, int page);   // ledger then legacy_history, newest first
+    public CompletableFuture<List<HistoryEntry>> history(UUID account, int page);   // zero-based page; ledger then legacy_history, newest first
+    public CompletableFuture<Void> refreshCache();   // queued write: reloads all accounts, swaps the cache in afterCommit (after raw-SQL imports)
 }
 public record AccountResult(TransactionResult.Status status, Optional<AccountSnapshot> account)
 public record HistoryEntry(Optional<UUID> transactionId, String kind, long delta, OptionalLong balanceAfter, String reason,
@@ -486,7 +487,10 @@ public sealed interface PostResult {
 
 Starting grant: in `ensureAccount`, if `starting_granted = 0`: post `STARTING_GRANT` MINT→player with
 `startingBalance` (skipped when 0) and set `starting_granted = 1` in the same tx. Admin: `ADMIN_ADD` MINT→target,
-`ADMIN_REMOVE` target→SINK (`INSUFFICIENT_FUNDS` if short), `ADMIN_SET` posts the difference against MINT/SINK.
+`ADMIN_REMOVE` target→SINK (`INSUFFICIENT_FUNDS` if short), `ADMIN_SET` posts the difference against MINT/SINK. Because
+that difference depends on the current balance, `ADMIN_SET` stores `request_hash` = SHA-256 of
+`"ADMIN_SET\n<target>=<balance>\n"` (desired balance, not the postings). The same key with the same target and balance
+replays (also after later writes or config changes); a different target or balance → `IDEMPOTENCY_CONFLICT`, including no-op sets.
 
 ## 8. Rewards — `com.simpleeconomy.rewards` (rewards lane)
 
@@ -808,10 +812,10 @@ public final class Feedback {
     public static void click(ServerPlayer p);
 }
 ```
-`ServerMenu.clicked` cancels everything except `PICKUP`/`QUICK_MOVE` mapped to `ClickKind`; swap, clone, throw,
-quick-craft (drag) and pickup-all are refused; `stillValid` checks the player is alive and connected; the carried stack is
-never touched. Async results re-enter through the main thread, check `player.hasDisconnected()` and the open view, then
-`redraw`.
+`ServerMenu.clicked` cancels everything except `PICKUP` mapped to `ClickKind.LEFT`/`RIGHT`; shift-click (`QUICK_MOVE`),
+swap, clone, throw, quick-craft (drag) and pickup-all are refused and resynced, so `SHIFT_*` is never delivered;
+`stillValid` checks the player is alive and connected; the carried stack is never touched. Async results re-enter through
+the main thread, check `player.hasDisconnected()` and the open view, then `redraw`.
 
 ### 12.2 Entry points (static, main thread)
 | Class | Method | Lane |

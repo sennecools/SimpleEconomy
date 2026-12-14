@@ -1,0 +1,3 @@
+package com.simpleeconomy.inventory;
+
+public enum InboxSource { MARKET_PURCHASE, BUY_ORDER_FILL, LISTING_REMOVED, LISTING_WITHDRAW, HANDOFF_RETURN, LEGACY_IMPORT, ADMIN }
