@@ -8,34 +8,20 @@ modId = "${mod_id}"
 version = "${mod_version}"
 displayName = "${mod_name}"
 authors = "${mod_authors}"
-description = '''
-A simple server-side economy and shop system for Minecraft servers.
-No client mod required - works with vanilla clients!
-
-Features:
-- Player balance system with /balance, /pay commands
-- Admin commands to add/remove/set money
-- Player-owned shops with chest-based GUI
-- Bulk buying support
-- Transaction tax (5%)
-- Sale notifications
-- Offline sales tracking
-- Starting balance for new players
-'''
+displayURL = "https://github.com/sennecools/SimpleEconomy"
+description = '''${mod_description}'''
+displayTest = "IGNORE_SERVER_VERSION"
 
 [[dependencies.${mod_id}]]
 modId = "neoforge"
 type = "required"
-versionRange = "${loader_version_range}"
+versionRange = "${neo_version_range}"
 ordering = "NONE"
-side = "SERVER"
+side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "minecraft"
 type = "required"
 versionRange = "${minecraft_version_range}"
 ordering = "NONE"
-side = "SERVER"
-
-[[mixins]]
-config = "simpleeconomy.mixins.json"
+side = "BOTH"
