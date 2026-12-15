@@ -1,4 +1,16 @@
+<div align="center">
+
 # SimpleEconomy
+
+**Server-side economy and player shops for NeoForge and Fabric.**
+
+![Minecraft versions](https://img.shields.io/badge/minecraft-1.21%20--%201.21.11-62B47A)
+![Loaders](https://img.shields.io/badge/loader-NeoForge%20%7C%20Fabric-F16436)
+![Server-side](https://img.shields.io/badge/side-server--side-4FACFE)
+[![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
+[![Build](https://github.com/sennecools/SimpleEconomy/actions/workflows/build.yml/badge.svg)](https://github.com/sennecools/SimpleEconomy/actions/workflows/build.yml)
+
+</div>
 
 Money, player shops, daily rewards and coinflip for your Minecraft server. Everything runs through simple chest menus.
 
