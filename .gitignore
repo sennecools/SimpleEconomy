@@ -3,6 +3,10 @@
 build/
 out/
 
+# Stonecutter
+versions/*/src/
+versions/*/build/
+
 # IDE
 .idea/
 *.iml

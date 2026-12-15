@@ -59,7 +59,7 @@ public final class ShopManageScreen extends ShopView {
             return;
         }
         int maxLength = runtime.config().current().market().maxShopNameLength();
-        String suggestion = player.getGameProfile().getName() + "'s Shop";
+        String suggestion = player.getScoreboardName() + "'s Shop";
         button(22, ShopUi.button(Items.EMERALD_BLOCK, ShopUi.text("Open your shop", ChatFormatting.GREEN)),
                 click -> promptText("Shop name", suggestion.substring(0, Math.min(suggestion.length(), maxLength)),
                         maxLength, name -> {

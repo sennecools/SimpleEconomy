@@ -40,8 +40,12 @@ final class MainThreadExecutor implements Executor {
 
             @Override
             public void post(Runnable task) {
-                // tell() always queues; execute() would run inline on the caller once the server is stopped
+                // tell()/schedule() always queue; execute() would run inline on the caller once the server is stopped
+                //? if >=1.21.2 {
+                /*server.schedule(new TickTask(server.getTickCount(), task));*/
+                //?} else {
                 server.tell(new TickTask(server.getTickCount(), task));
+                //?}
             }
         });
     }

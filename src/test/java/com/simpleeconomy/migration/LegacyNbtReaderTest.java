@@ -10,6 +10,7 @@ import com.simpleeconomy.migration.LegacyData.PlayerData;
 import com.simpleeconomy.migration.LegacyData.Shop;
 import com.simpleeconomy.migration.LegacyData.ShopItem;
 import com.simpleeconomy.migration.LegacyData.Shops;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
@@ -38,7 +39,7 @@ class LegacyNbtReaderTest {
 
     private LegacyNbtReader reader() {
         return new LegacyNbtReader(dir, (raw, count, dataVersion) -> {
-            String id = raw.getString("id");
+            String id = LegacyNbtReader.stringValue(raw, "id");
             return id.isEmpty() ? Optional.empty()
                     : Optional.of(new Item(new ItemKey(id, raw.toString(), dataVersion), count, id, MarketCategory.MISC));
         });
@@ -49,6 +50,10 @@ class LegacyNbtReaderTest {
         root.put("data", data);
         root.putInt("DataVersion", 3955);
         NbtIo.writeCompressed(root, dir.resolve(component.fileName()));
+    }
+
+    private static void putUuid(CompoundTag tag, String key, UUID uuid) {
+        tag.putIntArray(key, UUIDUtil.uuidToIntArray(uuid));
     }
 
     private LegacySource.Loaded read(LegacyComponent component) {
@@ -90,7 +95,7 @@ class LegacyNbtReaderTest {
         stack.putInt("count", 4);
         stack.put("components", new CompoundTag());
         CompoundTag item = new CompoundTag();
-        item.putUUID("itemId", ITEM);
+        putUuid(item, "itemId", ITEM);
         item.put("itemStack", stack);
         item.putDouble("price", 10.0);
         item.putInt("stock", -1);
@@ -102,8 +107,8 @@ class LegacyNbtReaderTest {
         items.add(item);
         items.add(emptyItem);
         CompoundTag shop = new CompoundTag();
-        shop.putUUID("shopId", SHOP);
-        shop.putUUID("ownerUUID", PLAYER);
+        putUuid(shop, "shopId", SHOP);
+        putUuid(shop, "ownerUUID", PLAYER);
         shop.putString("ownerName", "Alice");
         shop.putString("shopName", "Widgets");
         shop.putString("description", "d");
@@ -114,7 +119,7 @@ class LegacyNbtReaderTest {
         shops.add(shop);
         shops.add(new CompoundTag());
         CompoundTag favorite = new CompoundTag();
-        favorite.putUUID("shopId", SHOP);
+        putUuid(favorite, "shopId", SHOP);
         ListTag favoriteList = new ListTag();
         favoriteList.add(favorite);
         CompoundTag favorites = new CompoundTag();
@@ -147,7 +152,7 @@ class LegacyNbtReaderTest {
     @Test
     void readsPlayerDataDailiesAndHistory() throws IOException {
         CompoundTag flag = new CompoundTag();
-        flag.putUUID("uuid", PLAYER);
+        putUuid(flag, "uuid", PLAYER);
         ListTag flags = new ListTag();
         flags.add(flag);
         CompoundTag sales = new CompoundTag();

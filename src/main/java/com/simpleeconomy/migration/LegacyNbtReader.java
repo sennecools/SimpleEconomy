@@ -15,11 +15,19 @@ import com.simpleeconomy.migration.LegacyData.Shop;
 import com.simpleeconomy.migration.LegacyData.ShopItem;
 import com.simpleeconomy.migration.LegacyData.Shops;
 import net.minecraft.SharedConstants;
+//? if >=1.21.5 {
+/*import net.minecraft.core.UUIDUtil;
+*///?}
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+//? if >=1.21.5 {
+/*import net.minecraft.nbt.NumericTag;
+*///?}
+//? if <1.21.5 {
 import net.minecraft.nbt.Tag;
+//?}
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -34,6 +42,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Reads the raw v1 {@code SavedData} NBT without the v1 classes; item stacks stay raw tags, so missing-mod items survive. */
@@ -72,14 +81,18 @@ final class LegacyNbtReader {
         }
         Parse parse = new Parse();
         int dataVersion;
-        if (root.contains("DataVersion", Tag.TAG_ANY_NUMERIC)) {
-            dataVersion = root.getInt("DataVersion");
+        if (hasNumber(root, "DataVersion")) {
+            dataVersion = intValue(root, "DataVersion");
         } else {
+//? if >=1.21.6 {
+/*            dataVersion = SharedConstants.getCurrentVersion().dataVersion().version();
+*///?} else {
             dataVersion = SharedConstants.getCurrentVersion().getDataVersion().getVersion();
+//?}
             parse.problems.add(component.fileName() + " has no DataVersion; items assumed to be from data version "
                     + dataVersion);
         }
-        CompoundTag data = root.contains("data", Tag.TAG_COMPOUND) ? root.getCompound("data") : root;
+        CompoundTag data = hasCompound(root, "data") ? compound(root, "data") : root;
         ComponentData parsed = switch (component) {
             case ECONOMY -> parse.balances(data);
             case PLAYERDATA -> parse.playerData(data);
@@ -112,65 +125,68 @@ final class LegacyNbtReader {
 
         Balances balances(CompoundTag data) {
             List<Balance> balances = new ArrayList<>();
-            CompoundTag tag = data.getCompound("balances");
-            for (String key : tag.getAllKeys()) {
-                uuid(key, "balance").ifPresent(player -> balances.add(new Balance(player, tag.getDouble(key))));
+            CompoundTag tag = compound(data, "balances");
+            for (String key : keys(tag)) {
+                uuid(key, "balance").ifPresent(player -> balances.add(new Balance(player, doubleValue(tag, key))));
             }
             return new Balances(balances);
         }
 
         PlayerData playerData(CompoundTag data) {
             List<UUID> flags = new ArrayList<>();
-            ListTag list = data.getList("receivedStartingBalance", Tag.TAG_COMPOUND);
+            List<CompoundTag> list = compounds(data, "receivedStartingBalance");
             for (int i = 0; i < list.size(); i++) {
-                CompoundTag entry = list.getCompound(i);
-                if (entry.hasUUID("uuid")) {
-                    flags.add(entry.getUUID("uuid"));
+                Optional<UUID> flag = storedUuid(list.get(i), "uuid");
+                if (flag.isPresent()) {
+                    flags.add(flag.get());
                 } else {
                     reject("receivedStartingBalance[" + i + "] has no uuid");
                 }
             }
             List<OfflineSales> sales = new ArrayList<>();
-            CompoundTag offline = data.getCompound("pendingOfflineSales");
-            for (String key : offline.getAllKeys()) {
-                CompoundTag entry = offline.getCompound(key);
+            CompoundTag offline = compound(data, "pendingOfflineSales");
+            for (String key : keys(offline)) {
+                CompoundTag entry = compound(offline, key);
                 uuid(key, "pending offline sales").ifPresent(player ->
-                        sales.add(new OfflineSales(player, entry.getInt("saleCount"), entry.getDouble("totalCoins"))));
+                        sales.add(new OfflineSales(player, intValue(entry, "saleCount"), doubleValue(entry, "totalCoins"))));
             }
             return new PlayerData(flags, sales);
         }
 
         Shops shops(CompoundTag data, int dataVersion) {
             List<Shop> shops = new ArrayList<>();
-            ListTag list = data.getList("shops", Tag.TAG_COMPOUND);
+            List<CompoundTag> list = compounds(data, "shops");
             for (int i = 0; i < list.size(); i++) {
-                CompoundTag tag = list.getCompound(i);
-                if (!tag.hasUUID("shopId") || !tag.hasUUID("ownerUUID")) {
+                CompoundTag tag = list.get(i);
+                Optional<UUID> shop = storedUuid(tag, "shopId");
+                Optional<UUID> owner = storedUuid(tag, "ownerUUID");
+                if (shop.isEmpty() || owner.isEmpty()) {
                     reject("shops[" + i + "] has no shopId or ownerUUID; its "
-                            + tag.getList("items", Tag.TAG_COMPOUND).size() + " item(s) cannot be attributed");
+                            + compounds(tag, "items").size() + " item(s) cannot be attributed");
                     continue;
                 }
-                UUID shopId = tag.getUUID("shopId");
+                UUID shopId = shop.get();
                 List<ShopItem> shopItems = new ArrayList<>();
-                ListTag itemTags = tag.getList("items", Tag.TAG_COMPOUND);
+                List<CompoundTag> itemTags = compounds(tag, "items");
                 for (int j = 0; j < itemTags.size(); j++) {
-                    shopItem(shopId, j, itemTags.getCompound(j), dataVersion).ifPresent(shopItems::add);
+                    shopItem(shopId, j, itemTags.get(j), dataVersion).ifPresent(shopItems::add);
                 }
-                shops.add(new Shop(shopId, tag.getUUID("ownerUUID"), tag.getString("ownerName"), tag.getString("shopName"),
-                        tag.getString("description"), tag.getLong("createdTime"), tag.getBoolean("featured"), shopItems));
+                shops.add(new Shop(shopId, owner.get(), stringValue(tag, "ownerName"), stringValue(tag, "shopName"),
+                        stringValue(tag, "description"), longValue(tag, "createdTime"), booleanValue(tag, "featured"),
+                        shopItems));
             }
             List<Favorite> favorites = new ArrayList<>();
-            CompoundTag favoritesTag = data.getCompound("favorites");
-            for (String key : favoritesTag.getAllKeys()) {
+            CompoundTag favoritesTag = compound(data, "favorites");
+            for (String key : keys(favoritesTag)) {
                 Optional<UUID> player = uuid(key, "favorites");
                 if (player.isEmpty()) {
                     continue;
                 }
-                ListTag entries = favoritesTag.getList(key, Tag.TAG_COMPOUND);
+                List<CompoundTag> entries = compounds(favoritesTag, key);
                 for (int i = 0; i < entries.size(); i++) {
-                    CompoundTag entry = entries.getCompound(i);
-                    if (entry.hasUUID("shopId")) {
-                        favorites.add(new Favorite(player.get(), entry.getUUID("shopId")));
+                    Optional<UUID> shopId = storedUuid(entries.get(i), "shopId");
+                    if (shopId.isPresent()) {
+                        favorites.add(new Favorite(player.get(), shopId.get()));
                     } else {
                         reject("favorites of " + key + "[" + i + "] has no shopId");
                     }
@@ -180,9 +196,9 @@ final class LegacyNbtReader {
         }
 
         private Optional<ShopItem> shopItem(UUID shopId, int index, CompoundTag tag, int dataVersion) {
-            UUID listingId = tag.hasUUID("itemId") ? tag.getUUID("itemId")
-                    : LegacyImportWriter.derived("listing-id", shopId + ":" + index);
-            CompoundTag stack = tag.getCompound("itemStack");
+            UUID listingId = storedUuid(tag, "itemId")
+                    .orElseGet(() -> LegacyImportWriter.derived("listing-id", shopId + ":" + index));
+            CompoundTag stack = compound(tag, "itemStack");
             int count = stackCount(stack);
             Optional<Item> item;
             try {
@@ -191,34 +207,32 @@ final class LegacyNbtReader {
                 reject("listing " + listingId + " in shop " + shopId + ": item stack could not be encoded (" + e + ")");
                 return Optional.empty();
             }
-            return Optional.of(new ShopItem(listingId, item, tag.getDouble("price"), tag.getInt("stock"),
-                    tag.getLong("totalSold")));
+            return Optional.of(new ShopItem(listingId, item, doubleValue(tag, "price"), intValue(tag, "stock"),
+                    longValue(tag, "totalSold")));
         }
 
         Dailies dailies(CompoundTag data) {
             List<Daily> dailies = new ArrayList<>();
-            CompoundTag players = data.getCompound("players");
-            for (String key : players.getAllKeys()) {
-                CompoundTag entry = players.getCompound(key);
+            CompoundTag players = compound(data, "players");
+            for (String key : keys(players)) {
+                CompoundTag entry = compound(players, key);
                 uuid(key, "daily rewards").ifPresent(player ->
-                        dailies.add(new Daily(player, entry.getInt("streak"), entry.getLong("lastClaimDay"))));
+                        dailies.add(new Daily(player, intValue(entry, "streak"), longValue(entry, "lastClaimDay"))));
             }
             return new Dailies(dailies);
         }
 
         History history(CompoundTag data) {
             List<HistoryLine> lines = new ArrayList<>();
-            CompoundTag transactions = data.getCompound("transactions");
-            for (String key : transactions.getAllKeys()) {
+            CompoundTag transactions = compound(data, "transactions");
+            for (String key : keys(transactions)) {
                 Optional<UUID> player = uuid(key, "transactions");
                 if (player.isEmpty()) {
                     continue;
                 }
-                ListTag list = transactions.getList(key, Tag.TAG_COMPOUND);
-                for (int i = 0; i < list.size(); i++) {
-                    CompoundTag entry = list.getCompound(i);
-                    lines.add(new HistoryLine(player.get(), entry.getString("type"), entry.getDouble("amount"),
-                            entry.getString("description"), entry.getLong("timestamp")));
+                for (CompoundTag entry : compounds(transactions, key)) {
+                    lines.add(new HistoryLine(player.get(), stringValue(entry, "type"), doubleValue(entry, "amount"),
+                            stringValue(entry, "description"), longValue(entry, "timestamp")));
                 }
             }
             return new History(lines);
@@ -242,13 +256,118 @@ final class LegacyNbtReader {
     /** 1.20.5+ stacks store {@code count} as an int; older stacks a {@code Count} byte. */
     static int stackCount(CompoundTag stack) {
         int count;
-        if (stack.contains("count", Tag.TAG_ANY_NUMERIC)) {
-            count = stack.getInt("count");
-        } else if (stack.contains("Count", Tag.TAG_ANY_NUMERIC)) {
-            count = stack.getByte("Count");
+        if (hasNumber(stack, "count")) {
+            count = intValue(stack, "count");
+        } else if (hasNumber(stack, "Count")) {
+            count = byteValue(stack, "Count");
         } else {
             count = 1;
         }
         return Math.max(1, count);
     }
+
+    static String stringValue(CompoundTag tag, String key) {
+//? if >=1.21.5 {
+/*        return tag.getStringOr(key, "");
+*///?} else {
+        return tag.getString(key);
+//?}
+    }
+
+//? if >=1.21.5 {
+/*private static boolean hasNumber(CompoundTag tag, String key) {
+        return tag.get(key) instanceof NumericTag;
+    }
+
+    private static boolean hasCompound(CompoundTag tag, String key) {
+        return tag.get(key) instanceof CompoundTag;
+    }
+
+    private static Set<String> keys(CompoundTag tag) {
+        return tag.keySet();
+    }
+
+    private static CompoundTag compound(CompoundTag tag, String key) {
+        return tag.getCompoundOrEmpty(key);
+    }
+
+    private static List<CompoundTag> compounds(CompoundTag tag, String key) {
+        ListTag list = tag.getListOrEmpty(key);
+        List<CompoundTag> compounds = list.compoundStream().toList();
+        return compounds.size() == list.size() ? compounds : List.of();
+    }
+
+    private static Optional<UUID> storedUuid(CompoundTag tag, String key) {
+        return tag.getIntArray(key).filter(ints -> ints.length == 4).map(UUIDUtil::uuidFromIntArray);
+    }
+
+    private static byte byteValue(CompoundTag tag, String key) {
+        return tag.getByteOr(key, (byte) 0);
+    }
+
+    private static int intValue(CompoundTag tag, String key) {
+        return tag.getIntOr(key, 0);
+    }
+
+    private static long longValue(CompoundTag tag, String key) {
+        return tag.getLongOr(key, 0L);
+    }
+
+    private static double doubleValue(CompoundTag tag, String key) {
+        return tag.getDoubleOr(key, 0.0);
+    }
+
+    private static boolean booleanValue(CompoundTag tag, String key) {
+        return tag.getBooleanOr(key, false);
+    }
+*///?} else {
+    private static boolean hasNumber(CompoundTag tag, String key) {
+        return tag.contains(key, Tag.TAG_ANY_NUMERIC);
+    }
+
+    private static boolean hasCompound(CompoundTag tag, String key) {
+        return tag.contains(key, Tag.TAG_COMPOUND);
+    }
+
+    private static Set<String> keys(CompoundTag tag) {
+        return tag.getAllKeys();
+    }
+
+    private static CompoundTag compound(CompoundTag tag, String key) {
+        return tag.getCompound(key);
+    }
+
+    private static List<CompoundTag> compounds(CompoundTag tag, String key) {
+        ListTag list = tag.getList(key, Tag.TAG_COMPOUND);
+        List<CompoundTag> compounds = new ArrayList<>(list.size());
+        for (int i = 0; i < list.size(); i++) {
+            compounds.add(list.getCompound(i));
+        }
+        return compounds;
+    }
+
+    private static Optional<UUID> storedUuid(CompoundTag tag, String key) {
+        return tag.hasUUID(key) ? Optional.of(tag.getUUID(key)) : Optional.empty();
+    }
+
+    private static byte byteValue(CompoundTag tag, String key) {
+        return tag.getByte(key);
+    }
+
+    private static int intValue(CompoundTag tag, String key) {
+        return tag.getInt(key);
+    }
+
+    private static long longValue(CompoundTag tag, String key) {
+        return tag.getLong(key);
+    }
+
+    private static double doubleValue(CompoundTag tag, String key) {
+        return tag.getDouble(key);
+    }
+
+    private static boolean booleanValue(CompoundTag tag, String key) {
+        return tag.getBoolean(key);
+    }
+//?}
 }

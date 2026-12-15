@@ -1,7 +1,9 @@
 package com.simpleeconomy.ui;
 
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
@@ -35,7 +37,9 @@ public final class Feedback {
         play(p, SoundEvents.UI_BUTTON_CLICK.value(), 0.3f, 1.0f);
     }
 
-    private static void play(ServerPlayer p, SoundEvent sound, float volume, float pitch) {
-        p.playNotifySound(sound, SoundSource.PLAYERS, volume, pitch);
+    static void play(ServerPlayer p, SoundEvent sound, float volume, float pitch) {
+        // playNotifySound no longer exists in 1.21.11.
+        p.connection.send(new ClientboundSoundPacket(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(sound),
+                SoundSource.PLAYERS, p.getX(), p.getY(), p.getZ(), volume, pitch, p.getRandom().nextLong()));
     }
 }

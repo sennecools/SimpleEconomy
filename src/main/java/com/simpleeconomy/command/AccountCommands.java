@@ -105,7 +105,7 @@ final class AccountCommands {
                     ServerPlayer receiver = runtime.server().getPlayerList().getPlayer(target.id());
                     if (receiver != null) {
                         Feedback.success(receiver, Component.literal("Received " + runtime.economy().format(amount)
-                                + " from " + sender.getGameProfile().getName()));
+                                + " from " + sender.getScoreboardName()));
                     }
                 });
     }
@@ -165,6 +165,10 @@ final class AccountCommands {
         MutableComponent line = Component.literal(when + "  ").withStyle(ChatFormatting.GRAY)
                 .append(Component.literal(delta).withStyle(entry.delta() < 0 ? ChatFormatting.RED : ChatFormatting.GREEN))
                 .append(Component.literal("  " + kind + counterparty).withStyle(ChatFormatting.WHITE));
+        //? if >=1.21.5 {
+        /*return line.withStyle(style -> style.withHoverEvent(new HoverEvent.ShowText(hover)));
+        *///?} else {
         return line.withStyle(style -> style.withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover)));
+        //?}
     }
 }

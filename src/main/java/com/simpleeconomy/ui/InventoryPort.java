@@ -9,16 +9,23 @@ import com.simpleeconomy.inventory.PersistException;
 import com.simpleeconomy.inventory.PlayerInventoryPort;
 import com.simpleeconomy.inventory.TakeRequest;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+//? if >=1.21.6 {
+/*import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.level.storage.TagValueOutput;
+*///?}
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -50,7 +57,7 @@ public final class InventoryPort implements PlayerInventoryPort {
 
     @Override
     public boolean isOnline() {
-        return !player.hasDisconnected() && player.server.getPlayerList().getPlayer(player.getUUID()) == player;
+        return !player.hasDisconnected() && server().getPlayerList().getPlayer(player.getUUID()) == player;
     }
 
     @Override
@@ -145,7 +152,7 @@ public final class InventoryPort implements PlayerInventoryPort {
             try {
                 template = InventoryItemCodec.decode(line.item(), player.registryAccess(), 1);
             } catch (ItemDecodeException e) {
-                LOG.warn("Keeping undecodable item {} in the inbox of {}: {}", line.item().itemId(), player.getGameProfile().getName(), e.getMessage());
+                LOG.warn("Keeping undecodable item {} in the inbox of {}: {}", line.item().itemId(), player.getScoreboardName(), e.getMessage());
                 applied.add(0L);
                 continue;
             }
@@ -184,11 +191,11 @@ public final class InventoryPort implements PlayerInventoryPort {
     public List<HandoffMarker> markers() {
         requireMainThread();
         List<HandoffMarker> markers = new ArrayList<>();
-        for (Tag element : markerList()) {
+        for (Tag element : storedMarkers()) {
             try {
                 markers.add(readMarker((CompoundTag) element));
             } catch (RuntimeException e) {
-                LOG.error("Ignoring malformed handoff marker {} of {}", element, player.getGameProfile().getName(), e);
+                LOG.error("Ignoring malformed handoff marker {} of {}", element, player.getScoreboardName(), e);
             }
         }
         return List.copyOf(markers);
@@ -197,18 +204,29 @@ public final class InventoryPort implements PlayerInventoryPort {
     @Override
     public void clearMarker(UUID handoffId) {
         requireMainThread();
-        CompoundTag data = player.getPersistentData();
-        ListTag list = markerList();
-        list.removeIf(tag -> tag instanceof CompoundTag marker && marker.hasUUID("id") && marker.getUUID("id").equals(handoffId));
-        if (list.isEmpty()) {
-            data.remove(MARKERS);
-        } else {
-            data.put(MARKERS, list);
-        }
+        ListTag list = storedMarkers();
+        list.removeIf(tag -> tag instanceof CompoundTag marker && handoffId.equals(readId(marker)));
+        storeMarkers(list);
+    }
+
+    void replaceMarkers(InventoryPort previous) {
+        storeMarkers(previous.storedMarkers());
+    }
+
+    private MinecraftServer server() {
+        //? if >=1.21.6 {
+        /*return player.level().getServer();
+        *///?} else {
+        return player.server;
+        //?}
     }
 
     private NonNullList<ItemStack> slots() {
+        //? if >=1.21.5 {
+        /*return player.getInventory().getNonEquipmentItems();
+        *///?} else {
         return player.getInventory().items;
+        //?}
     }
 
     private List<Integer> slotOrder(int preferred) {
@@ -231,19 +249,43 @@ public final class InventoryPort implements PlayerInventoryPort {
                 && InventoryItemCodec.encode(stack, player.registryAccess()).snbt().equals(want.snbt());
     }
 
-    private ListTag markerList() {
-        return player.getPersistentData().getList(MARKERS, Tag.TAG_COMPOUND);
+    private ListTag storedMarkers() {
+        //? if neoforge && >=1.21.5 {
+        /*return player.getPersistentData().getList(MARKERS).map(ListTag::copy).orElseGet(ListTag::new);
+        *///?} else if neoforge {
+        CompoundTag data = player.getPersistentData();
+        return data.contains(MARKERS, Tag.TAG_LIST) ? data.getList(MARKERS, Tag.TAG_COMPOUND).copy() : new ListTag();
+        //?} else {
+        /*ListTag list = player.getAttached(InventoryEvents.HANDOFFS);
+        return list == null ? new ListTag() : list.copy();
+        *///?}
+    }
+
+    private void storeMarkers(ListTag list) {
+        //? if neoforge {
+        if (list.isEmpty()) {
+            player.getPersistentData().remove(MARKERS);
+        } else {
+            player.getPersistentData().put(MARKERS, list.copy());
+        }
+        //?} else {
+        /*if (list.isEmpty()) {
+            player.removeAttached(InventoryEvents.HANDOFFS);
+        } else {
+            player.setAttached(InventoryEvents.HANDOFFS, list.copy());
+        }
+        *///?}
     }
 
     private void addMarker(HandoffMarker marker) {
-        ListTag list = markerList();
+        ListTag list = storedMarkers();
         list.add(writeMarker(marker));
-        player.getPersistentData().put(MARKERS, list);
+        storeMarkers(list);
     }
 
     private static CompoundTag writeMarker(HandoffMarker marker) {
         CompoundTag tag = new CompoundTag();
-        tag.putUUID("id", marker.handoffId());
+        tag.put("id", UUIDUtil.CODEC.encodeStart(NbtOps.INSTANCE, marker.handoffId()).getOrThrow());
         tag.putString("dir", marker.direction().name());
         ListTag lines = new ListTag();
         for (ItemLine line : marker.lines()) {
@@ -259,28 +301,55 @@ public final class InventoryPort implements PlayerInventoryPort {
     }
 
     private static HandoffMarker readMarker(CompoundTag tag) {
-        if (!tag.hasUUID("id")) {
+        UUID id = readId(tag);
+        if (id == null) {
             throw new IllegalArgumentException("marker without id");
         }
         List<ItemLine> lines = new ArrayList<>();
+        //? if >=1.21.5 {
+        /*for (Tag element : tag.getListOrEmpty("lines")) {
+            CompoundTag l = (CompoundTag) element;
+            lines.add(new ItemLine(new ItemKey(l.getStringOr("itemId", ""), l.getStringOr("snbt", ""), l.getIntOr("dataVersion", 0)),
+                    l.getLongOr("quantity", 0L)));
+        }
+        return new HandoffMarker(id, HandoffDirection.valueOf(tag.getStringOr("dir", "")), lines);
+        *///?} else {
         for (Tag element : tag.getList("lines", Tag.TAG_COMPOUND)) {
             CompoundTag l = (CompoundTag) element;
             lines.add(new ItemLine(new ItemKey(l.getString("itemId"), l.getString("snbt"), l.getInt("dataVersion")), l.getLong("quantity")));
         }
-        return new HandoffMarker(tag.getUUID("id"), HandoffDirection.valueOf(tag.getString("dir")), lines);
+        return new HandoffMarker(id, HandoffDirection.valueOf(tag.getString("dir")), lines);
+        //?}
+    }
+
+    private static UUID readId(CompoundTag tag) {
+        Tag id = tag.get("id");
+        return id == null ? null : UUIDUtil.CODEC.parse(NbtOps.INSTANCE, id).result().orElse(null);
     }
 
     private void persistOrRestore(Snapshot snapshot) throws PersistException {
-        Path dir = player.server.getWorldPath(LevelResource.PLAYER_DATA_DIR);
+        Path dir = server().getWorldPath(LevelResource.PLAYER_DATA_DIR);
         try {
-            CompoundTag data = player.saveWithoutId(new CompoundTag());
+            CompoundTag data = savePlayer();
             DurableFile.replace(dir.resolve(player.getStringUUID() + ".dat"), dir.resolve(player.getStringUUID() + ".dat.se-tmp"),
                     tmp -> NbtIo.writeCompressed(data, tmp));
         } catch (IOException | RuntimeException e) {
             snapshot.restore();
-            throw new PersistException("could not save player data of " + player.getGameProfile().getName(), e);
+            throw new PersistException("could not save player data of " + player.getScoreboardName(), e);
         }
         sync();
+    }
+
+    private CompoundTag savePlayer() {
+        //? if >=1.21.6 {
+        /*try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(player.problemPath(), LOG)) {
+            TagValueOutput output = TagValueOutput.createWithContext(reporter, player.registryAccess());
+            player.saveWithoutId(output);
+            return output.buildResult();
+        }
+        *///?} else {
+        return player.saveWithoutId(new CompoundTag());
+        //?}
     }
 
     private void sync() {
@@ -291,12 +360,12 @@ public final class InventoryPort implements PlayerInventoryPort {
                 player.containerMenu.broadcastChanges();
             }
         } catch (RuntimeException e) {
-            LOG.error("Inventory sync to {} failed", player.getGameProfile().getName(), e);
+            LOG.error("Inventory sync to {} failed", player.getScoreboardName(), e);
         }
     }
 
     private void requireMainThread() {
-        if (!player.server.isSameThread()) {
+        if (!server().isSameThread()) {
             throw new IllegalStateException("inventory port used off the server thread");
         }
     }
@@ -306,9 +375,7 @@ public final class InventoryPort implements PlayerInventoryPort {
         for (ItemStack stack : slots()) {
             copies.add(stack.copy());
         }
-        CompoundTag data = player.getPersistentData();
-        ListTag markers = data.contains(MARKERS, Tag.TAG_LIST) ? data.getList(MARKERS, Tag.TAG_COMPOUND).copy() : null;
-        return new Snapshot(copies, markers);
+        return new Snapshot(copies, storedMarkers());
     }
 
     private final class Snapshot {
@@ -325,12 +392,7 @@ public final class InventoryPort implements PlayerInventoryPort {
             for (int slot = 0; slot < slots.size(); slot++) {
                 live.set(slot, slots.get(slot).copy());
             }
-            CompoundTag data = player.getPersistentData();
-            if (markers == null) {
-                data.remove(MARKERS);
-            } else {
-                data.put(MARKERS, markers.copy());
-            }
+            storeMarkers(markers);
             sync();
         }
     }

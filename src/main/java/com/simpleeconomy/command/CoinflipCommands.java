@@ -122,7 +122,7 @@ final class CoinflipCommands {
         challenge.target()
                 .map(id -> runtime.server().getPlayerList().getPlayer(id))
                 .ifPresent(target -> Feedback.info(target,
-                        Component.literal(creator.getGameProfile().getName() + " challenged you to a coinflip for "
+                        Component.literal(creator.getScoreboardName() + " challenged you to a coinflip for "
                                         + stake + ". ")
                                 .append(CommandSupport.runLink("[Accept]", "/coinflip accept " + challenge.challengeId())
                                         .withStyle(ChatFormatting.GREEN))));

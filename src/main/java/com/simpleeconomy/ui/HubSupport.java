@@ -28,7 +28,7 @@ final class HubSupport {
     static String name(EconomyRuntime runtime, UUID account) {
         ServerPlayer online = runtime.server().getPlayerList().getPlayer(account);
         if (online != null) {
-            return online.getGameProfile().getName();
+            return online.getScoreboardName();
         }
         return runtime.economy().cache().get(account).flatMap(AccountSnapshot::lastKnownName).orElse("Unknown");
     }

@@ -73,7 +73,7 @@ final class ShopUi {
     }
 
     static boolean isLive(ServerPlayer player) {
-        return !player.hasDisconnected() && player.server.getPlayerList().getPlayer(player.getUUID()) == player;
+        return !player.hasDisconnected() && player.level().getServer().getPlayerList().getPlayer(player.getUUID()) == player;
     }
 
     static <T> void await(ServerPlayer player, CompletableFuture<T> future, Runnable always,
@@ -82,12 +82,12 @@ final class ShopUi {
             if (error != null) {
                 LOG.error("Shop UI operation failed", error);
             }
-            if (!player.server.isSameThread()) {
+            if (!player.level().getServer().isSameThread()) {
                 return;
             }
             try {
                 always.run();
-                ServerPlayer current = player.server.getPlayerList().getPlayer(player.getUUID());
+                ServerPlayer current = player.level().getServer().getPlayerList().getPlayer(player.getUUID());
                 if (current == null || current.hasDisconnected()) {
                     return;
                 }

@@ -3,13 +3,17 @@ package com.simpleeconomy.ui;
 import com.simpleeconomy.market.MarketCategory;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.ItemTags;
+//? if >=1.21.2 {
+/*import net.minecraft.world.entity.ai.attributes.Attributes;
+*///?}
 import net.minecraft.world.item.ArrowItem;
+//? if <1.21.2 {
 import net.minecraft.world.item.ArmorItem;
+//?}
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BoatItem;
 import net.minecraft.world.item.BrushItem;
 import net.minecraft.world.item.BucketItem;
-import net.minecraft.world.item.DiggerItem;
 import net.minecraft.world.item.FishingRodItem;
 import net.minecraft.world.item.FlintAndSteelItem;
 import net.minecraft.world.item.Item;
@@ -23,18 +27,25 @@ import net.minecraft.world.item.ShearsItem;
 import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.item.SpyglassItem;
-import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.item.TridentItem;
+//? if >=1.21.2 {
+/*import net.minecraft.world.item.component.ItemAttributeModifiers;
+*///?}
 import net.minecraft.world.level.block.BambooStalkBlock;
 import net.minecraft.world.level.block.BasePressurePlateBlock;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.Block;
+//? if <1.21.5 {
 import net.minecraft.world.level.block.BushBlock;
+//?}
 import net.minecraft.world.level.block.ButtonBlock;
 import net.minecraft.world.level.block.CactusBlock;
 import net.minecraft.world.level.block.DiodeBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.SugarCaneBlock;
+//? if >=1.21.5 {
+/*import net.minecraft.world.level.block.VegetationBlock;
+*///?}
 import net.minecraft.world.level.block.VineBlock;
 
 import java.util.Set;
@@ -68,9 +79,12 @@ public final class MarketCategories {
         if (ENCHANTING.contains(item) || stack.has(DataComponents.STORED_ENCHANTMENTS)) {
             return MarketCategory.ENCHANTING;
         }
-        if (item instanceof ArrowItem || item instanceof SwordItem || item instanceof ProjectileWeaponItem
+        if (item instanceof ArrowItem || stack.is(ItemTags.SWORDS) || item instanceof ProjectileWeaponItem
+                //? if >=1.21.11 {
+                /*|| stack.is(ItemTags.SPEARS)
+                *///?}
                 || item instanceof TridentItem || item instanceof MaceItem || item instanceof ShieldItem
-                || item instanceof ArmorItem || COMBAT.contains(item)) {
+                || isArmor(stack) || COMBAT.contains(item)) {
             return MarketCategory.COMBAT;
         }
         if (item instanceof PotionItem || BREWING.contains(item)) {
@@ -84,13 +98,14 @@ public final class MarketCategories {
                 || block instanceof ButtonBlock || block instanceof BasePressurePlateBlock) {
             return MarketCategory.REDSTONE;
         }
-        if (item instanceof DiggerItem || item instanceof ShearsItem || item instanceof FishingRodItem
+        if (stack.is(ItemTags.AXES) || stack.is(ItemTags.PICKAXES) || stack.is(ItemTags.SHOVELS)
+                || stack.is(ItemTags.HOES) || item instanceof ShearsItem || item instanceof FishingRodItem
                 || item instanceof FlintAndSteelItem || item instanceof BrushItem || item instanceof SpyglassItem
                 || item instanceof BucketItem || item == Items.MILK_BUCKET || item instanceof BoatItem
                 || item instanceof MinecartItem || TOOLS.contains(item)) {
             return MarketCategory.TOOLS;
         }
-        if (NATURE.contains(item) || block instanceof BushBlock || block instanceof LeavesBlock
+        if (NATURE.contains(item) || isVegetation(block) || block instanceof LeavesBlock
                 || block instanceof VineBlock || block instanceof SugarCaneBlock || block instanceof CactusBlock
                 || block instanceof BambooStalkBlock || stack.is(ItemTags.DIRT) || stack.is(ItemTags.SAND)
                 || stack.is(ItemTags.COAL_ORES) || stack.is(ItemTags.IRON_ORES) || stack.is(ItemTags.COPPER_ORES)
@@ -105,5 +120,23 @@ public final class MarketCategories {
             return MarketCategory.MISC;
         }
         return MarketCategory.INGREDIENTS;
+    }
+
+    // Covers humanoid and animal armor alike.
+    private static boolean isArmor(ItemStack stack) {
+        //? if >=1.21.2 {
+        /*return stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY).modifiers()
+                .stream().anyMatch(entry -> entry.attribute().equals(Attributes.ARMOR));
+        *///?} else {
+        return stack.getItem() instanceof ArmorItem;
+        //?}
+    }
+
+    private static boolean isVegetation(Block block) {
+        //? if >=1.21.5 {
+        /*return block instanceof VegetationBlock;
+        *///?} else {
+        return block instanceof BushBlock;
+        //?}
     }
 }

@@ -41,7 +41,7 @@ public final class LegacySavedDataImporter {
     }
 
     private static Optional<Item> resolve(HolderLookup.Provider registries, CompoundTag raw, int count, int dataVersion) {
-        String id = raw.getString("id");
+        String id = LegacyNbtReader.stringValue(raw, "id");
         if (id.isEmpty() || id.equals(AIR)) {
             return Optional.empty();
         }

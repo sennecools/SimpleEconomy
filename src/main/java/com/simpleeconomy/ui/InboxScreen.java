@@ -9,7 +9,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 
 import java.util.List;
 import java.util.UUID;
@@ -37,7 +36,7 @@ public final class InboxScreen extends ShopView {
     }
 
     @Override
-    PermissionNode<Boolean> permission() {
+    Permissions.Node permission() {
         return Permissions.USE;
     }
 

@@ -20,8 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Source scan of docs/contracts.md section 0: loader types stay in the adapter packages, and there are no mixins. */
 class LoaderBoundaryTest {
 
-    private static final Pattern LOADER = Pattern.compile("\\b(?:net\\.minecraft|net\\.neoforged|com\\.mojang)\\.");
+    private static final Pattern LOADER = Pattern.compile("\\b(?:net\\.minecraft|net\\.neoforged|net\\.fabricmc|com\\.mojang)\\.");
     private static final Pattern MIXIN = Pattern.compile("\\borg\\.spongepowered\\.|@Mixin\\b");
+    private static final Pattern DIRECTIVE = Pattern.compile("/[/*][?$~]");
     private static final Pattern COMMENT_OR_LITERAL = Pattern.compile(
             "(\"\"\"[\\s\\S]*?\"\"\"|\"(?:[^\"\\\\\\n]++|\\\\.)*+\"|'(?:[^'\\\\\\n]++|\\\\.)*+')"
                     + "|//[^\\n]*+|/\\*[\\s\\S]*?\\*/");
@@ -42,12 +43,16 @@ class LoaderBoundaryTest {
                 continue;
             }
             pure++;
-            violations.addAll(matches(name, read(file), LOADER));
+            String source = read(file);
+            violations.addAll(matches(name, source, LOADER));
+            // Inactive Stonecutter branches are comments here, so pure packages may not have any.
+            violations.addAll(matchingLines(name, source, DIRECTIVE));
         }
         assertTrue(pure > 0, "no pure sources found under " + sources);
         assertFalse(matches(ENTRY_POINT, read(sources.resolve(ENTRY_POINT)), LOADER).isEmpty(),
                 "the scan no longer detects the entry point's loader imports");
-        assertEquals(List.of(), violations, "loader types outside ui, command, migration and SimpleEconomy");
+        assertEquals(List.of(), violations,
+                "loader types or Stonecutter directives outside ui, command, migration and SimpleEconomy");
     }
 
     @Test
@@ -63,8 +68,13 @@ class LoaderBoundaryTest {
                 violations.add(root.relativize(file).toString());
             }
         }
-        if (read(root.resolve("build.gradle")).toLowerCase(Locale.ROOT).contains("mixin")) {
-            violations.add("build.gradle");
+        for (String script : List.of("build.gradle", "fabric.gradle", "neoforge.gradle")) {
+            if (read(root.resolve(script)).toLowerCase(Locale.ROOT).contains("mixin")) {
+                violations.add(script);
+            }
+        }
+        if (read(root.resolve("src/main/resources/fabric.mod.json")).contains("\"mixins\"")) {
+            violations.add("src/main/resources/fabric.mod.json");
         }
         assertEquals(List.of(), violations, "mixins are not allowed");
     }
@@ -80,12 +90,34 @@ class LoaderBoundaryTest {
         assertEquals(List.of("x:3", "x:4"), matches("x", source, LOADER));
     }
 
+    @Test
+    void scanDetectsFabricLoaderTypes() {
+        assertEquals(List.of("x:1"), matches("x", "import net.fabricmc.api.ModInitializer;", LOADER));
+    }
+
+    @Test
+    void scanDetectsStonecutterDirectives() {
+        String source = """
+                //? if fabric {
+                /*import net.fabricmc.api.ModInitializer;
+                *///?}
+                run(); /*?}*/
+                //$ swap
+                // a plain comment?
+                """;
+        assertEquals(List.of("x:1", "x:3", "x:4", "x:5"), matchingLines("x", source, DIRECTIVE));
+    }
+
     private static List<String> matches(String name, String source, Pattern pattern) {
         // Comments are blanked but keep their newlines, so reported line numbers stay exact.
         String code = COMMENT_OR_LITERAL.matcher(source).replaceAll(result -> Matcher.quoteReplacement(
                 result.group(1) != null ? result.group(1) : result.group().replaceAll("[^\\n]", "")));
+        return matchingLines(name, code, pattern);
+    }
+
+    private static List<String> matchingLines(String name, String text, Pattern pattern) {
         List<String> found = new ArrayList<>();
-        String[] lines = code.split("\n");
+        String[] lines = text.split("\n");
         for (int i = 0; i < lines.length; i++) {
             if (pattern.matcher(lines[i]).find()) {
                 found.add(name + ":" + (i + 1));
@@ -96,7 +128,8 @@ class LoaderBoundaryTest {
 
     private static Path projectRoot() {
         for (Path dir = Path.of("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
-            if (Files.isDirectory(dir.resolve("src/main/java/com/simpleeconomy"))) {
+            if (Files.isRegularFile(dir.resolve("settings.gradle"))
+                    && Files.isDirectory(dir.resolve("src/main/java/com/simpleeconomy"))) {
                 return dir;
             }
         }

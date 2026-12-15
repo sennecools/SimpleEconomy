@@ -62,7 +62,7 @@ final class CoinflipCreateScreen implements MenuView {
         CoinflipSettings settings = economy.config().current().coinflip();
         ServerPlayer viewer = canvas.viewer();
 
-        canvas.set(4, Icons.head(viewer.getUUID(), viewer.getGameProfile().getName(),
+        canvas.set(4, Icons.head(viewer.getUUID(), viewer.getScoreboardName(),
                 HubSupport.text("Your balance", ChatFormatting.YELLOW),
                 List.of(HubSupport.text(economy.economy().format(economy.economy().getBalance(viewer.getUUID())),
                         ChatFormatting.GOLD))));

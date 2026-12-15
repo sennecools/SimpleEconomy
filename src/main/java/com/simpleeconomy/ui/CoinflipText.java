@@ -39,8 +39,13 @@ final class CoinflipText {
         return Component.literal(label).withStyle(style -> style
                 .withColor(color)
                 .withBold(true)
+                //? if >=1.21.5 {
+                /*.withClickEvent(new ClickEvent.RunCommand(command))
+                .withHoverEvent(new HoverEvent.ShowText(Component.literal(hover))));
+                *///?} else {
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command))
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover))));
+                //?}
     }
 
     static String failure(CoinflipResult.Status status) {

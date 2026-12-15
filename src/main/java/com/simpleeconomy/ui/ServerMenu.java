@@ -1,7 +1,11 @@
 package com.simpleeconomy.ui;
 
 import net.minecraft.network.chat.Component;
+//? if >=1.21.2 {
+/*import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
+*///?} else {
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+//?}
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.SimpleContainer;
@@ -77,17 +81,28 @@ public final class ServerMenu extends ChestMenu {
             }
 
             // Replacing the screen without a close packet keeps the client's cursor where it is.
+            //? if neoforge {
             @Override
             public boolean shouldTriggerClientSideContainerClosingOnOpen() {
                 return false;
             }
+            //?} else {
+            /*@Override
+            public boolean shouldCloseCurrentScreen() {
+                return false;
+            }
+            *///?}
         });
     }
 
     // The offhand is not a slot of these menus, so vanilla's resync never corrects a predicted F swap.
     static void resendOffhand(ServerPlayer player) {
         ItemStack offhand = player.getInventory().getItem(Inventory.SLOT_OFFHAND).copy();
+        //? if >=1.21.2 {
+        /*player.connection.send(new ClientboundSetPlayerInventoryPacket(Inventory.SLOT_OFFHAND, offhand));
+        *///?} else {
         player.connection.send(new ClientboundContainerSetSlotPacket(-2, 0, Inventory.SLOT_OFFHAND, offhand));
+        //?}
     }
 
     @Override

@@ -10,7 +10,6 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.item.Items;
 
 import java.util.ArrayList;
@@ -130,7 +129,7 @@ public final class CoinflipAnimator {
             }
             redraw(participant);
             Feedback.actionBar(player, HubSupport.text("Flipping... " + CoinflipText.side(face), ChatFormatting.GOLD));
-            player.playNotifySound(SoundEvents.NOTE_BLOCK_HAT.value(), SoundSource.PLAYERS, 0.5f, 1.2f);
+            Feedback.play(player, SoundEvents.NOTE_BLOCK_HAT.value(), 0.5f, 1.2f);
         }
 
         private void report(UUID participant, CoinSide picked, String opponent) {

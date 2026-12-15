@@ -3,52 +3,96 @@ package com.simpleeconomy.command;
 import com.simpleeconomy.SimpleEconomy;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.level.ServerPlayer;
+//? if neoforge {
 import net.neoforged.neoforge.server.permission.PermissionAPI;
 import net.neoforged.neoforge.server.permission.events.PermissionGatherEvent;
 import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 import net.neoforged.neoforge.server.permission.nodes.PermissionTypes;
+//?}
 
 import java.util.function.Predicate;
 
 public final class Permissions {
 
+    //? if <1.21.11 {
     private static final int OPERATOR_LEVEL = 2;
+    //?}
 
-    public static final PermissionNode<Boolean> USE = everyone("use");
-    public static final PermissionNode<Boolean> PAY = everyone("pay");
-    public static final PermissionNode<Boolean> BALANCE_OTHERS = everyone("balance.others");
-    public static final PermissionNode<Boolean> SHOP = everyone("shop");
-    public static final PermissionNode<Boolean> COINFLIP = everyone("coinflip");
-    public static final PermissionNode<Boolean> DAILY = everyone("daily");
-    public static final PermissionNode<Boolean> ADMIN = operators("admin");
-    public static final PermissionNode<Boolean> ADMIN_SHOP = operators("admin.shop");
-    public static final PermissionNode<Boolean> RELOAD = operators("admin.reload");
-    public static final PermissionNode<Boolean> IMPORT = operators("admin.import");
+    public static final Node USE = everyone("use");
+    public static final Node PAY = everyone("pay");
+    public static final Node BALANCE_OTHERS = everyone("balance.others");
+    public static final Node SHOP = everyone("shop");
+    public static final Node COINFLIP = everyone("coinflip");
+    public static final Node DAILY = everyone("daily");
+    public static final Node ADMIN = operators("admin");
+    public static final Node ADMIN_SHOP = operators("admin.shop");
+    public static final Node RELOAD = operators("admin.reload");
+    public static final Node IMPORT = operators("admin.import");
+
+    public static final class Node {
+
+        //? if neoforge {
+        private final PermissionNode<Boolean> handle;
+        //?} else {
+        /*private final boolean operatorOnly;
+        *///?}
+
+        private Node(String path, boolean operatorOnly) {
+            //? if neoforge {
+            handle = new PermissionNode<>(SimpleEconomy.MOD_ID, path, PermissionTypes.BOOLEAN,
+                    (player, id, context) -> !operatorOnly || player != null && isOperator(player));
+            //?} else {
+            /*this.operatorOnly = operatorOnly;
+            *///?}
+        }
+    }
 
     private Permissions() {
     }
 
-    public static boolean check(ServerPlayer player, PermissionNode<Boolean> node) {
-        return PermissionAPI.getPermission(player, node);
+    public static boolean check(ServerPlayer player, Node node) {
+        //? if neoforge {
+        return PermissionAPI.getPermission(player, node.handle);
+        //?} else {
+        /*return !node.operatorOnly || isOperator(player);
+        *///?}
     }
 
     /** Command requirement: players are checked against the node, other sources need operator level. */
-    static Predicate<CommandSourceStack> require(PermissionNode<Boolean> node) {
+    static Predicate<CommandSourceStack> require(Node node) {
         return source -> source.getEntity() instanceof ServerPlayer player
                 ? check(player, node)
-                : source.hasPermission(OPERATOR_LEVEL);
+                : isOperator(source);
     }
 
+    //? if neoforge {
     static void register(PermissionGatherEvent.Nodes event) {
-        event.addNodes(USE, PAY, BALANCE_OTHERS, SHOP, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT);
+        event.addNodes(USE.handle, PAY.handle, BALANCE_OTHERS.handle, SHOP.handle, COINFLIP.handle, DAILY.handle,
+                ADMIN.handle, ADMIN_SHOP.handle, RELOAD.handle, IMPORT.handle);
+    }
+    //?}
+
+    private static boolean isOperator(ServerPlayer player) {
+        //? if >=1.21.11 {
+        /*return player.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER);
+        *///?} else {
+        return player.hasPermissions(OPERATOR_LEVEL);
+        //?}
     }
 
-    private static PermissionNode<Boolean> everyone(String path) {
-        return new PermissionNode<>(SimpleEconomy.MOD_ID, path, PermissionTypes.BOOLEAN, (player, id, context) -> true);
+    private static boolean isOperator(CommandSourceStack source) {
+        //? if >=1.21.11 {
+        /*return source.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER);
+        *///?} else {
+        return source.hasPermission(OPERATOR_LEVEL);
+        //?}
     }
 
-    private static PermissionNode<Boolean> operators(String path) {
-        return new PermissionNode<>(SimpleEconomy.MOD_ID, path, PermissionTypes.BOOLEAN,
-                (player, id, context) -> player != null && player.hasPermissions(OPERATOR_LEVEL));
+    private static Node everyone(String path) {
+        return new Node(path, false);
+    }
+
+    private static Node operators(String path) {
+        return new Node(path, true);
     }
 }

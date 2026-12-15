@@ -1,6 +1,8 @@
 package com.simpleeconomy.command;
 
+//? if <1.21.9 {
 import com.mojang.authlib.GameProfile;
+//?}
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.simpleeconomy.SimpleEconomy;
@@ -14,7 +16,11 @@ import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+//? if >=1.21.9 {
+/*import net.minecraft.server.players.NameAndId;
+*///?}
 
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -94,14 +100,18 @@ final class CommandSupport {
 
     static MutableComponent runLink(String text, String command) {
         return Component.literal(text).withStyle(style -> style.withUnderlined(true)
+                //? if >=1.21.5 {
+                /*.withClickEvent(new ClickEvent.RunCommand(command)));
+                *///?} else {
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command)));
+                //?}
     }
 
     /** Online players first, then last known names of existing accounts; reports unknown names. */
     static Optional<PlayerRef> resolve(EconomyRuntime runtime, CommandSourceStack source, String name) {
         ServerPlayer online = runtime.server().getPlayerList().getPlayerByName(name);
         Optional<PlayerRef> player = online != null
-                ? Optional.of(new PlayerRef(online.getUUID(), online.getGameProfile().getName()))
+                ? Optional.of(new PlayerRef(online.getUUID(), online.getScoreboardName()))
                 : runtime.economy().cache().byName(name)
                         .map(account -> new PlayerRef(account.accountId(), account.lastKnownName().orElse(name)));
         if (player.isEmpty()) {
@@ -113,13 +123,19 @@ final class CommandSupport {
     static String nameOf(EconomyRuntime runtime, UUID id) {
         ServerPlayer online = runtime.server().getPlayerList().getPlayer(id);
         if (online != null) {
-            return online.getGameProfile().getName();
+            return online.getScoreboardName();
         }
         return runtime.economy().cache().get(id).flatMap(AccountSnapshot::lastKnownName)
-                .or(() -> Optional.ofNullable(runtime.server().getProfileCache())
-                        .flatMap(cache -> cache.get(id))
-                        .map(GameProfile::getName))
+                .or(() -> cachedName(runtime.server(), id))
                 .orElseGet(() -> id.toString().substring(0, 8));
+    }
+
+    private static Optional<String> cachedName(MinecraftServer server, UUID id) {
+        //? if >=1.21.9 {
+        /*return server.services().nameToIdCache().get(id).map(NameAndId::name);
+        *///?} else {
+        return Optional.ofNullable(server.getProfileCache()).flatMap(cache -> cache.get(id)).map(GameProfile::getName);
+        //?}
     }
 
     static OptionalLong amount(EconomyRuntime runtime, CommandSourceStack source, String text) {

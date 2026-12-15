@@ -5,11 +5,14 @@ signature, table or column only through the contracts owner. Section numbers are
 
 ## 0. Ground rules
 
-- **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `com.mojang.*` imports are allowed **only** in
+- **Targets.** MC 1.21 through 1.21.11 on NeoForge and Fabric: 24 Stonecutter projects `<mc>-<loader>` from one source
+  tree, constants `neoforge`/`fabric`, active `1.21.1-neoforge`, Mojang mappings.
+- **Server only.** Dedicated servers only (not singleplayer or LAN); vanilla clients can join. No mixins.
+- **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `net.fabricmc.*`, `com.mojang.*` imports are allowed **only** in
   `com.simpleeconomy.ui`, `com.simpleeconomy.command`, `com.simpleeconomy.migration` and
   `com.simpleeconomy.SimpleEconomy`. Every other package (`api`, `core`, `config`, `storage`, `economy`,
   `rewards`, `market`, `inventory`) is plain Java 21 plus `org.xerial:sqlite-jdbc`, `com.google.gson`
-  and `org.slf4j` only, and is unit-tested without Minecraft. Single target MC 1.21.1 / NeoForge 21.1.x; no Stonecutter.
+  and `org.slf4j` only, and is unit-tested without Minecraft.
 - **Money** is `long` minor units (`core.Money`, §3). No `float`/`double` anywhere money or rates flow.
   Rates are basis points (`int`, 100 bps = 1%). All arithmetic uses `Money.add/subtract/multiply/basisPoints`
   (overflow throws `ArithmeticException`, mapped to `LIMIT_EXCEEDED`/`INVALID`).
@@ -668,11 +671,15 @@ public final class InventoryItemCodec {
     public static String displayName(ItemKey key, HolderLookup.Provider registries);
 }
 public final class ItemDecodeException extends Exception          // ui package; undecodable rows are kept, shown as "Unknown item"
-public final class InventoryEvents { static void onClone(PlayerEvent.Clone e); }   // copies marker tag, all clone reasons
+public final class InventoryEvents {
+    public static void onClone(PlayerEvent.Clone e);              // NeoForge only; copies marker tag, all clone reasons
+    public static void initialize();                              // Fabric only; registers the marker data attachment
+}
 ```
 - `snbt` = `ItemStack.save(registries)` with `count` 1, rendered as compact SNBT with recursively sorted keys
   (deterministic for equal stacks); `itemId` = registry id; `dataVersion` = current world data version.
-- Markers live in `player.getPersistentData()` under `"simpleeconomy:handoffs"` (list of `{id, dir, lines}`).
+- Markers (`"simpleeconomy:handoffs"`, list of `{id, dir, lines}`) persist with the player data across saves and respawns.
+  NeoForge: `player.getPersistentData()`, copied in `onClone`. Fabric: a persistent data attachment, copied on death.
 - Durable save: `player.saveWithoutId(new CompoundTag())` → `NbtIo.writeCompressed` to
   `<world>/playerdata/<uuid>.dat.se-tmp`, `FileChannel.force(true)`, `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` onto
   `<uuid>.dat` (`server.getWorldPath(LevelResource.PLAYER_DATA_DIR)`). On any failure undo the in-memory change exactly and
@@ -863,14 +870,17 @@ public final class EconomyRuntime {
     public InterestService interest();
     public LegacySavedDataImporter legacyImporter();
 }
-public final class Permissions {                         // NeoForge PermissionAPI nodes, registered in PermissionGatherEvent.Nodes
-    public static final PermissionNode<Boolean> USE, PAY, BALANCE_OTHERS, SHOP, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
-    public static boolean check(ServerPlayer player, PermissionNode<Boolean> node);
+public final class Permissions {
+    public static final Node USE, PAY, BALANCE_OTHERS, SHOP, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
+    public static final class Node {}                    // opaque
+    public static boolean check(ServerPlayer player, Node node);
 }
 ```
-Player nodes default true; `ADMIN*`, `RELOAD`, `IMPORT` default to permission level 2; console always allowed.
+Player nodes are open to everyone; `ADMIN*`, `RELOAD`, `IMPORT` need operator level 2, as do non-player command sources.
+NeoForge: nodes are PermissionAPI nodes registered in `PermissionGatherEvent.Nodes`, so permission mods can override them.
+Fabric: vanilla operator levels only; no permission nodes and no permissions-mod dependency.
 
-### 13.2 Startup (`ServerStartingEvent`), fail closed
+### 13.2 Startup (NeoForge `ServerStartingEvent`, Fabric `SERVER_STARTED`), fail closed
 1. `ConfigService.load(<server dir>/config/simpleeconomy/config.json)`
 2. `DbExecutor.open(server.getWorldPath(LevelResource.ROOT).resolve("data/simpleeconomy/economy.sqlite"), cfg.storage(), mainThread, Clock.systemUTC())`
 3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`
@@ -879,15 +889,17 @@ Player nodes default true; `ADMIN*`, `RELOAD`, `IMPORT` default to permission le
 Any exception: log ERROR, close what opened, no runtime. Commands still register and reply "Economy unavailable".
 
 ### 13.3 Events and ticks
-- `mainThread`: `server.execute(r)` while running; after `ServerStoppingEvent` runs `r` inline on the calling thread
+- `mainThread`: `server.execute(r)` while running; after server stopping begins runs `r` inline on the calling thread
   (game-facing callbacks must check `player.hasDisconnected()`).
-- `PlayerLoggedInEvent`: `economy.ensureAccount(id, name)` → `handoffs.recover(InventoryPort.of(player))` → inbox notice.
-- `PlayerEvent.Clone`: `InventoryEvents.onClone`.
-- `ServerTickEvent.Post`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
+- Events below are named NeoForge / Fabric.
+- `PlayerLoggedInEvent` / `ServerPlayConnectionEvents.JOIN`: `economy.ensureAccount(id, name)` →
+  `handoffs.recover(InventoryPort.of(player))` → inbox notice.
+- `PlayerEvent.Clone` (NeoForge only): `InventoryEvents.onClone`.
+- `ServerTickEvent.Post` / `END_SERVER_TICK`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
   `interest.payCompletedWeek()` every 6000 ticks.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
-- `ServerStoppingEvent`: `ApiInstaller.uninstall(economy)`, close open `ServerMenu`s, stop accepting new UI actions.
-- `ServerStoppedEvent`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
+- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, close open `ServerMenu`s, stop accepting new UI actions.
+- `ServerStoppedEvent` / `SERVER_STOPPED`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
 
 ### 13.4 Commands
 `/menu`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,

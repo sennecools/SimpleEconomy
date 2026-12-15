@@ -9,6 +9,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.NumericTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.TagParser;
 import net.minecraft.util.datafix.DataFixers;
@@ -28,20 +29,25 @@ public final class InventoryItemCodec {
         if (stack.isEmpty()) {
             throw new IllegalArgumentException("cannot encode an empty stack");
         }
-        CompoundTag tag = (CompoundTag) stack.copyWithCount(1).save(registries);
+        CompoundTag tag = (CompoundTag) ItemStack.CODEC
+                .encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), stack.copyWithCount(1)).getOrThrow();
         return new ItemKey(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), tag.toString(), currentDataVersion());
     }
 
     public static ItemKey encodeTag(CompoundTag rawItemTag, int dataVersion) {
         CompoundTag tag = rawItemTag.copy();
+        //? if >=1.21.5 {
+        /*String itemId = tag.getStringOr("id", "");
+        *///?} else {
         String itemId = tag.getString("id");
+        //?}
         if (itemId.isEmpty()) {
             throw new IllegalArgumentException("item tag has no id: " + rawItemTag);
         }
-        if (tag.contains("count", Tag.TAG_ANY_NUMERIC)) {
+        if (tag.get("count") instanceof NumericTag) {
             tag.putInt("count", 1);
         }
-        if (tag.contains("Count", Tag.TAG_ANY_NUMERIC)) {
+        if (tag.get("Count") instanceof NumericTag) {
             tag.putByte("Count", (byte) 1);
         }
         return new ItemKey(itemId, tag.toString(), dataVersion);
@@ -55,7 +61,11 @@ public final class InventoryItemCodec {
         }
         CompoundTag tag;
         try {
+            //? if >=1.21.5 {
+            /*tag = TagParser.parseCompoundFully(key.snbt());
+            *///?} else {
             tag = TagParser.parseTag(key.snbt());
+            //?}
         } catch (CommandSyntaxException e) {
             throw new ItemDecodeException("invalid SNBT for " + key.itemId(), e);
         }
@@ -93,6 +103,10 @@ public final class InventoryItemCodec {
     }
 
     static int currentDataVersion() {
+        //? if >=1.21.6 {
+        /*return SharedConstants.getCurrentVersion().dataVersion().version();
+        *///?} else {
         return SharedConstants.getCurrentVersion().getDataVersion().getVersion();
+        //?}
     }
 }

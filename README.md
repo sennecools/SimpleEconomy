@@ -1,15 +1,18 @@
 # SimpleEconomy
 
-A server-side economy with player shops for Minecraft 1.21.1 on NeoForge. Vanilla clients can join: every
-screen is a vanilla chest or anvil menu, and the mod uses no mixins.
+A server-side economy with player shops for Minecraft 1.21 through 1.21.11 on NeoForge and Fabric. Vanilla clients
+can join: every screen is a vanilla chest or anvil menu, and the mod uses no mixins.
 
 Version 2 is a rewrite. Balances live in an append-only SQLite ledger instead of NBT files, and shops are
 managed through menus instead of commands. Read [Upgrading from 1.x](#upgrading-from-1x) before updating a server.
 
 ## Requirements and installation
 
-- Minecraft 1.21.1, NeoForge 21.1.234 or newer 21.1.x, Java 21
-- Put the jar in the server's `mods` folder. SQLite is bundled; there is nothing else to install.
+- Minecraft 1.21 through 1.21.11, Java 21
+- One of these loaders:
+  - **NeoForge** for your Minecraft version (21.0.x for 1.21, 21.1.x for 1.21.1, and so on up to 21.11.x)
+  - **Fabric Loader** 0.16.9 or newer, with [Fabric API](https://modrinth.com/mod/fabric-api)
+- Put the jar for your loader and Minecraft version in the server's `mods` folder. SQLite is bundled.
 - Clients need nothing.
 - **Dedicated servers only.** Singleplayer and LAN hosting are not supported: the mod does nothing when the jar is
   installed on a game client. A LAN host's inventory is loaded from `level.dat` instead of their player data file,
@@ -56,8 +59,12 @@ managed through menus instead of commands. Read [Upgrading from 1.x](#upgrading-
 
 Admin shops are managed from a button in `/shops`, visible with `simpleeconomy.admin.shop`.
 
-Player nodes are granted to everyone by default. `simpleeconomy.admin*` nodes default to operator level 2. They
-are NeoForge permission nodes, so a permission mod can override them. Console and command blocks need level 2.
+Player nodes are granted to everyone by default. `simpleeconomy.admin*` nodes default to operator level 2. Console
+and command blocks need level 2.
+
+- **NeoForge:** these are NeoForge permission nodes, so a permission mod can override them.
+- **Fabric:** there are no permission nodes. Player commands are open to everyone, admin commands and admin shop
+  management need operator level 2, and permission mods cannot change this.
 
 Amounts are written like `250`, `1,234.50` or `0.01`. `<player>` is an online player's name or the last known
 name of an offline player with an account. Target selectors such as `@p` are not accepted.
@@ -237,15 +244,27 @@ The full contract is in [docs/contracts.md](docs/contracts.md).
 
 ## Building
 
-Requires Java 21.
+Requires Java 21. [Stonecutter](https://stonecutter.kikugie.dev/) builds every loader and Minecraft version from
+one source tree. Each target is a Gradle project named `<minecraft-version>-<loader>`:
 
 ```bash
-./gradlew build
+./gradlew :1.21.1-neoforge:build
+./gradlew :1.21.11-fabric:build
 ```
 
-The jar is written to `build/libs/`. `./gradlew test` runs the tests. Only the `ui`, `command` and `migration`
-packages and `SimpleEconomy.java` may use Minecraft, NeoForge or `com.mojang` types; a test enforces this and
-the absence of mixins.
+The jar is written to `versions/<minecraft-version>-<loader>/build/libs/` as
+`simpleeconomy-<loader>-<minecraft-version>-<mod-version>.jar`. `build` includes the tests.
+
+The packaged jars can be checked with a script (Python 3.11 or newer). It verifies the nested SQLite jar, the loader
+metadata, and that neither SLF4J nor mixins are shipped. Name the targets you built, or none to check all 24:
+
+```bash
+python3 scripts/verify_jars.py 1.21.1-neoforge 1.21.11-fabric
+```
+
+CI builds and verifies all 24 targets on every push and pull request.
+
+Minecraft and loader types are confined to the adapter code; a test enforces this and the absence of mixins.
 
 ## License
 

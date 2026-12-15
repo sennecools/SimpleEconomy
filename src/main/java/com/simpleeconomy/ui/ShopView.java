@@ -7,7 +7,6 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -26,7 +25,7 @@ abstract class ShopView implements MenuView {
         this.player = player;
     }
 
-    PermissionNode<Boolean> permission() {
+    Permissions.Node permission() {
         return Permissions.SHOP;
     }
 

@@ -10,7 +10,6 @@ import com.simpleeconomy.ui.ShopManageScreen;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 
 import java.util.function.Consumer;
 
@@ -37,7 +36,7 @@ final class MenuCommands {
     }
 
     private static void screen(CommandDispatcher<CommandSourceStack> dispatcher, String name,
-            PermissionNode<Boolean> permission, Consumer<ServerPlayer> open) {
+            Permissions.Node permission, Consumer<ServerPlayer> open) {
         dispatcher.register(Commands.literal(name)
                 .requires(Permissions.require(permission))
                 .executes(ctx -> CommandSupport.runAsPlayer(ctx.getSource(), (runtime, player) -> open.accept(player))));

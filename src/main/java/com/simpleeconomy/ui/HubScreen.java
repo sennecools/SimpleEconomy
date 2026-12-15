@@ -7,7 +7,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -51,8 +50,8 @@ public final class HubScreen implements MenuView {
         }
         EconomyRuntime economy = runtime.get();
         String balance = economy.economy().format(economy.economy().getBalance(viewer.getUUID()));
-        canvas.set(4, Icons.head(viewer.getUUID(), viewer.getGameProfile().getName(),
-                HubSupport.text(viewer.getGameProfile().getName(), ChatFormatting.YELLOW),
+        canvas.set(4, Icons.head(viewer.getUUID(), viewer.getScoreboardName(),
+                HubSupport.text(viewer.getScoreboardName(), ChatFormatting.YELLOW),
                 List.of(HubSupport.text("Balance: " + balance, ChatFormatting.GOLD))));
 
         link(canvas, 10, Permissions.SHOP, Items.EMERALD, "Market", "Browse player and server shops",
@@ -67,7 +66,7 @@ public final class HubScreen implements MenuView {
                 CoinflipLobbyScreen::open);
     }
 
-    private static void link(MenuCanvas canvas, int slot, PermissionNode<Boolean> node, Item item, String name,
+    private static void link(MenuCanvas canvas, int slot, Permissions.Node node, Item item, String name,
                              String description, Consumer<ServerPlayer> target) {
         if (!Permissions.check(canvas.viewer(), node)) {
             canvas.set(slot, Icons.button(Items.GRAY_DYE, HubSupport.text(name, ChatFormatting.DARK_GRAY),

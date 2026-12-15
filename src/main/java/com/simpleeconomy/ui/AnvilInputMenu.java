@@ -9,6 +9,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.TickTask;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.StringUtil;
+import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AnvilMenu;
@@ -58,14 +59,19 @@ public final class AnvilInputMenu {
             getSlot(INPUT_SLOT).set(input());
         }
 
+        // Replaces vanilla's createResult trigger: NeoForge makes that method final on 1.21.11.
         @Override
-        public void createResult() {
+        public void slotsChanged(Container container) {
+            refreshResult();
+            broadcastChanges();
+        }
+
+        private void refreshResult() {
             ItemStack result = validator.apply(text)
                     .map(error -> Icons.button(Items.BARRIER, error, List.of()))
                     .orElseGet(() -> Icons.button(Items.PAPER, Component.literal(text),
                             List.of(Component.literal("Click to confirm").withStyle(ChatFormatting.GREEN))));
             resultSlots.setItem(0, result);
-            setMaximumCost(0);
         }
 
         @Override
@@ -76,7 +82,7 @@ public final class AnvilInputMenu {
             }
             boolean changed = !filtered.equals(text);
             text = filtered;
-            createResult();
+            refreshResult();
             // The client predicts its own result and cost, so both are resent even when unchanged here.
             owner.connection.send(new ClientboundContainerSetSlotPacket(
                     containerId, incrementStateId(), RESULT_SLOT, getSlot(RESULT_SLOT).getItem().copy()));
@@ -142,12 +148,17 @@ public final class AnvilInputMenu {
             }
             done = true;
             // Deferred: a menu opened during removal is discarded, and another menu may be about to replace this one.
-            MinecraftServer server = owner.server;
-            server.tell(new TickTask(server.getTickCount(), () -> {
+            MinecraftServer server = owner.level().getServer();
+            TickTask cancel = new TickTask(server.getTickCount(), () -> {
                 if (!owner.hasDisconnected() && owner.isAlive() && owner.containerMenu == owner.inventoryMenu) {
                     onCancel.run();
                 }
-            }));
+            });
+            //? if >=1.21.2 {
+            /*server.schedule(cancel);
+            *///?} else {
+            server.tell(cancel);
+            //?}
         }
 
         private ItemStack input() {

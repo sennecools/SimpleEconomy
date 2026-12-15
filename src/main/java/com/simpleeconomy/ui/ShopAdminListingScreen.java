@@ -8,7 +8,6 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
 
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -55,7 +54,7 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
     }
 
     @Override
-    PermissionNode<Boolean> permission() {
+    Permissions.Node permission() {
         return Permissions.ADMIN_SHOP;
     }
 
