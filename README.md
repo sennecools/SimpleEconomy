@@ -31,6 +31,14 @@ menus.
 - **Coinflip:** challenge everyone or one player.
 - **Weekly interest** on savings, with a rate and a payout cap you set.
 
+## Screenshots
+
+| Main menu | Balance |
+|:-:|:-:|
+| ![SimpleEconomy main menu](docs/screenshots/economy-menu.png) | ![Balance tooltip on the player head](docs/screenshots/economy-balance.png) |
+
+![Marketplace with a price, stock and shop tooltip](docs/screenshots/economy-marketplace.png)
+
 ## Commands
 
 | Command | What it does |
