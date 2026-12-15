@@ -39,6 +39,8 @@ menus.
 
 ![Marketplace with a price, stock and shop tooltip](docs/screenshots/economy-marketplace.png)
 
+![Shop list with a shop tooltip showing its owner and listing count](docs/screenshots/economy-shops.png)
+
 ## Commands
 
 | Command | What it does |
