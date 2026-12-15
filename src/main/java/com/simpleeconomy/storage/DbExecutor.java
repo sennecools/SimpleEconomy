@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -30,8 +31,6 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.sqlite.SQLiteConfig;
-import org.sqlite.SQLiteException;
 
 public final class DbExecutor implements AutoCloseable {
     public enum State { OPEN, FAILED, CLOSING, CLOSED }
@@ -39,6 +38,7 @@ public final class DbExecutor implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(DbExecutor.class);
     private static final Set<Integer> FATAL_RESULT_CODES = Set.of(8, 10, 11, 13, 14, 15, 26);
     private static final int SQLITE_READONLY = 8;
+    private static final int SQLITE_OPEN_READONLY = 1;
     private static final Set<String> MANAGED_METHODS = Set.of("commit", "setAutoCommit", "close", "abort",
             "setReadOnly", "setTransactionIsolation", "unwrap");
     private static final Job<Void> POISON = new Job<>("poison", null, null, true);
@@ -508,15 +508,16 @@ public final class DbExecutor implements AutoCloseable {
     }
 
     private static int resultCode(SQLException e) {
-        int code = e instanceof SQLiteException sqlite ? sqlite.getResultCode().code : e.getErrorCode();
-        return code & 0xFF;
+        return e.getErrorCode() & 0xFF;
     }
 
     private static Connection connect(Path file, boolean readOnly, int busyTimeoutMillis)
             throws SQLException, StorageException {
-        SQLiteConfig config = new SQLiteConfig();
-        config.setReadOnly(readOnly);
-        Connection connection = config.createConnection("jdbc:sqlite:" + file);
+        Properties properties = new Properties();
+        if (readOnly) {
+            properties.setProperty("open_mode", Integer.toString(SQLITE_OPEN_READONLY));
+        }
+        Connection connection = SqliteDriver.connect(file, properties);
         try {
             execute(connection, "PRAGMA busy_timeout = " + busyTimeoutMillis);
             String mode = queryString(connection, "PRAGMA journal_mode = WAL");

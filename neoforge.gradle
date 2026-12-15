@@ -55,10 +55,16 @@ neoForge {
     }
 }
 
-dependencies {
-    jarJar(implementation("org.xerial:sqlite-jdbc:${sqlite_jdbc_version}")) {
-        exclude group: 'org.slf4j', module: 'slf4j-api'
+// Nested as a plain resource and loaded by storage.SqliteDriver, so loaders never see org.sqlite as a module.
+configurations {
+    embeddedDriver {
+        transitive = false
     }
+}
+
+dependencies {
+    embeddedDriver "org.xerial:sqlite-jdbc:${sqlite_jdbc_version}"
+    testImplementation "org.xerial:sqlite-jdbc:${sqlite_jdbc_version}"
 
     testImplementation platform("org.junit:junit-bom:${junit_version}")
     testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -78,6 +84,10 @@ var replaceProperties = [
 ]
 
 tasks.named('processResources', ProcessResources) {
+    from(configurations.embeddedDriver) {
+        into 'META-INF/embedded'
+        rename { 'sqlite-jdbc.jar' }
+    }
     inputs.properties replaceProperties
     filesMatching('META-INF/neoforge.mods.toml') {
         expand replaceProperties

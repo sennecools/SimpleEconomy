@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MINECRAFT_VERSIONS = ["1.21"] + [f"1.21.{patch}" for patch in range(1, 12)]
+EMBEDDED_SQLITE = "META-INF/embedded/sqlite-jdbc.jar"
 TARGETS = [f"{mc}-{loader}" for mc in MINECRAFT_VERSIONS for loader in ("fabric", "neoforge")]
 
 
@@ -32,7 +33,7 @@ def check_contents(errors, jar):
     if not any(name.startswith("com/simpleeconomy/") and name.endswith(".class") for name in names):
         errors.append("no com/simpleeconomy classes")
     for prefix, problem in (("org/slf4j/", "bundles slf4j classes"),
-                            ("org/sqlite/", "shades sqlite instead of nesting it"),
+                            ("org/sqlite/", "shades sqlite instead of embedding it"),
                             ("org/spongepowered/", "bundles mixin classes")):
         if any(name.startswith(prefix) for name in names):
             errors.append(problem)
@@ -51,19 +52,20 @@ def check_contents(errors, jar):
                 errors.append(f"{name} bundles slf4j classes")
 
 
-def check_sqlite(errors, jar, directory, declared, sqlite_jar):
-    path = f"{directory}/{sqlite_jar}"
-    require(errors, "declared sqlite jars", [entry for entry in declared if "sqlite" in entry], [path])
+def check_sqlite(errors, jar, directory, declared):
     names = jar.namelist()
-    require(errors, "nested sqlite jars",
-            [name for name in names if name.endswith(".jar") and "sqlite" in name], [path])
-    if path in names:
-        with zipfile.ZipFile(io.BytesIO(jar.read(path))) as nested:
+    require(errors, "declared nested sqlite jars", [entry for entry in declared if "sqlite" in entry], [])
+    require(errors, "sqlite jars", [name for name in names if name.endswith(".jar") and "sqlite" in name],
+            [EMBEDDED_SQLITE])
+    if any(name.startswith(directory + "/") and "sqlite" in name for name in names):
+        errors.append(f"{directory} nests sqlite, which loaders expose as a module")
+    if EMBEDDED_SQLITE in names:
+        with zipfile.ZipFile(io.BytesIO(jar.read(EMBEDDED_SQLITE))) as nested:
             if "org/sqlite/JDBC.class" not in nested.namelist():
-                errors.append(f"{path} has no org/sqlite/JDBC.class")
+                errors.append(f"{EMBEDDED_SQLITE} has no org/sqlite/JDBC.class")
 
 
-def check_neoforge(errors, jar, mod, target, sqlite_jar):
+def check_neoforge(errors, jar, mod, target):
     names = jar.namelist()
     if "fabric.mod.json" in names:
         errors.append("contains fabric.mod.json")
@@ -89,10 +91,10 @@ def check_neoforge(errors, jar, mod, target, sqlite_jar):
     declared = []
     if "META-INF/jarjar/metadata.json" in names:
         declared = [entry["path"] for entry in json.loads(jar.read("META-INF/jarjar/metadata.json"))["jars"]]
-    check_sqlite(errors, jar, "META-INF/jarjar", declared, sqlite_jar)
+    check_sqlite(errors, jar, "META-INF/jarjar", declared)
 
 
-def check_fabric(errors, jar, mod, target, sqlite_jar):
+def check_fabric(errors, jar, mod, target):
     names = jar.namelist()
     if "META-INF/neoforge.mods.toml" in names:
         errors.append("contains META-INF/neoforge.mods.toml")
@@ -124,7 +126,7 @@ def check_fabric(errors, jar, mod, target, sqlite_jar):
                 errors.append(f"entrypoint class {class_file} is missing")
 
     declared = [entry["file"] for entry in metadata.get("jars", [])]
-    check_sqlite(errors, jar, "META-INF/jars", declared, sqlite_jar)
+    check_sqlite(errors, jar, "META-INF/jars", declared)
 
 
 def check_target(name, mod):
@@ -138,7 +140,7 @@ def check_target(name, mod):
     with zipfile.ZipFile(path) as jar:
         check_contents(errors, jar)
         check = check_neoforge if loader == "neoforge" else check_fabric
-        check(errors, jar, mod, target, f"sqlite-jdbc-{mod['sqlite_jdbc_version']}.jar")
+        check(errors, jar, mod, target)
     return errors
 
 

@@ -11,8 +11,10 @@ signature, table or column only through the contracts owner. Section numbers are
 - **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `net.fabricmc.*`, `com.mojang.*` imports are allowed **only** in
   `com.simpleeconomy.ui`, `com.simpleeconomy.command`, `com.simpleeconomy.migration` and
   `com.simpleeconomy.SimpleEconomy`. Every other package (`api`, `core`, `config`, `storage`, `economy`,
-  `rewards`, `market`, `inventory`) is plain Java 21 plus `org.xerial:sqlite-jdbc`, `com.google.gson`
-  and `org.slf4j` only, and is unit-tested without Minecraft.
+  `rewards`, `market`, `inventory`) is plain Java 21 plus `java.sql`, `com.google.gson` and `org.slf4j` only,
+  and is unit-tested without Minecraft. sqlite-jdbc ships as `META-INF/embedded/sqlite-jdbc.jar`, never jarJar or
+  `include`, and is reached only through `storage.SqliteDriver`'s isolated class loader: main code never imports
+  `org.sqlite`, so other mods exporting `org.sqlite` cannot clash with it.
 - **Money** is `long` minor units (`core.Money`, §3). No `float`/`double` anywhere money or rates flow.
   Rates are basis points (`int`, 100 bps = 1%). All arithmetic uses `Money.add/subtract/multiply/basisPoints`
   (overflow throws `ArithmeticException`, mapped to `LIMIT_EXCEEDED`/`INVALID`).
