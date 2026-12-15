@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -118,9 +119,22 @@ class DailyRewardServiceTest {
     }
 
     @Test
+    void remindsOnJoinOnlyWhileTodaysRewardIsUnclaimed() {
+        DailySettings on = kit.config.get().daily();
+        DailySettings off = new DailySettings(on.zone(), on.cycleRewards(), on.milestoneBonuses(),
+                on.resetOnMissedDay(), false);
+        assertTrue(DailyRewardService.shouldRemind(daily.status(player).join(), on));
+        assertFalse(DailyRewardService.shouldRemind(daily.status(player).join(), off));
+        daily.claim(player).join();
+        assertFalse(DailyRewardService.shouldRemind(daily.status(player).join(), on));
+        kit.clock.advance(Duration.ofDays(1));
+        assertTrue(DailyRewardService.shouldRemind(daily.status(player).join(), on));
+    }
+
+    @Test
     void missedDayContinuesWhenResetDisabled() {
         kit.configure(c -> withDaily(c, new DailySettings(c.daily().zone(), c.daily().cycleRewards(),
-                c.daily().milestoneBonuses(), false)));
+                c.daily().milestoneBonuses(), false, true)));
         daily.claim(player).join();
         kit.clock.advance(Duration.ofDays(3));
         assertEquals(2, daily.claim(player).join().streak());
@@ -129,7 +143,7 @@ class DailyRewardServiceTest {
     @Test
     void dayBoundaryFollowsConfiguredZone() throws Exception {
         kit.configure(c -> withDaily(c, new DailySettings(ZoneId.of("Europe/Brussels"), c.daily().cycleRewards(),
-                c.daily().milestoneBonuses(), true)));
+                c.daily().milestoneBonuses(), true, true)));
         kit.clock.set(Instant.parse("2026-12-07T22:30:00Z"));
         assertEquals(DailyClaim.Status.CLAIMED, daily.claim(player).join().status());
         kit.clock.set(Instant.parse("2026-12-07T23:30:00Z"));
@@ -143,7 +157,7 @@ class DailyRewardServiceTest {
     @Test
     void thirtyDayCycleWithCustomMilestones() {
         List<Long> cycle = LongStream.rangeClosed(1, 30).boxed().toList();
-        kit.configure(c -> withDaily(c, new DailySettings(c.daily().zone(), cycle, Map.of(14, 1_000L, 30, 5_000L), true)));
+        kit.configure(c -> withDaily(c, new DailySettings(c.daily().zone(), cycle, Map.of(14, 1_000L, 30, 5_000L), true, true)));
         long total = 0;
         for (int day = 1; day <= 31; day++) {
             DailyClaim claim = daily.claim(player).join();
@@ -159,7 +173,7 @@ class DailyRewardServiceTest {
     void zeroRewardDayStillAdvancesStreakWithoutLedgerEntry() throws Exception {
         List<Long> cycle = new ArrayList<>(Collections.nCopies(7, 0L));
         cycle.set(1, 500L);
-        kit.configure(c -> withDaily(c, new DailySettings(c.daily().zone(), cycle, Map.of(), true)));
+        kit.configure(c -> withDaily(c, new DailySettings(c.daily().zone(), cycle, Map.of(), true, true)));
         DailyClaim first = daily.claim(player).join();
         assertEquals(DailyClaim.Status.CLAIMED, first.status());
         assertTrue(first.ledger().isEmpty());
@@ -195,14 +209,14 @@ class DailyRewardServiceTest {
     void staticRulesCoverCycleSizes() {
         for (int size : new int[] {7, 14, 30}) {
             List<Long> cycle = LongStream.range(0, size).map(i -> (i + 1) * 10).boxed().toList();
-            DailySettings settings = new DailySettings(ZoneId.of("UTC"), cycle, Map.of(), true);
+            DailySettings settings = new DailySettings(ZoneId.of("UTC"), cycle, Map.of(), true, true);
             assertEquals(10, DailyRewardService.rewardFor(1, settings));
             assertEquals(size * 10L, DailyRewardService.rewardFor(size, settings));
             assertEquals(10, DailyRewardService.rewardFor(size + 1, settings));
             assertEquals(20, DailyRewardService.rewardFor(2 * size + 2, settings));
         }
         DailySettings reset = kit.config.get().daily();
-        DailySettings keep = new DailySettings(reset.zone(), reset.cycleRewards(), reset.milestoneBonuses(), false);
+        DailySettings keep = new DailySettings(reset.zone(), reset.cycleRewards(), reset.milestoneBonuses(), false, true);
         LocalDate today = LocalDate.parse("2026-12-07");
         assertEquals(1, DailyRewardService.nextStreak(new DailyStatus(0, 0, Optional.empty(), today), reset));
         assertEquals(4, DailyRewardService.nextStreak(new DailyStatus(3, 3, Optional.of(today.minusDays(1)), today), reset));

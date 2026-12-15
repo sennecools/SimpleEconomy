@@ -177,6 +177,6 @@ final class CoinflipCreateScreen implements MenuView {
         String cancel = "/coinflip cancel " + result.challenge().orElseThrow().challengeId();
         Feedback.success(player, Component.literal("Coinflip created: " + runtime.economy().format(stake) + " on "
                         + CoinflipText.side(side) + " ")
-                .append(CoinflipText.command("[Cancel]", cancel, "Cancel and refund your stake", ChatFormatting.RED)));
+                .append(Feedback.button("[Cancel]", cancel, "Cancel and refund your stake", ChatFormatting.RED)));
     }
 }

@@ -95,7 +95,7 @@ final class V1ConfigMigration {
         for (int i = 0; i < days; i++) {
             rewards.add(Money.add(first, Money.multiply(increment, Math.min(i, maxStreak - 1))));
         }
-        return new DailySettings(EconomyConfig.defaults().daily().zone(), rewards, Map.of(), true);
+        return new DailySettings(EconomyConfig.defaults().daily().zone(), rewards, Map.of(), true, true);
     }
 
     private static long amount(JsonObject v1, String key, double fallback, Money money) {

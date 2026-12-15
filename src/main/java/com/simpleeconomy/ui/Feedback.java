@@ -2,7 +2,9 @@ package com.simpleeconomy.ui;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
@@ -35,6 +37,19 @@ public final class Feedback {
 
     public static void click(ServerPlayer p) {
         play(p, SoundEvents.UI_BUTTON_CLICK.value(), 0.3f, 1.0f);
+    }
+
+    static Component button(String label, String command, String hover, ChatFormatting color) {
+        return Component.literal(label).withStyle(style -> style
+                .withColor(color)
+                .withBold(true)
+                //? if >=1.21.5 {
+                /*.withClickEvent(new ClickEvent.RunCommand(command))
+                .withHoverEvent(new HoverEvent.ShowText(Component.literal(hover))));
+                *///?} else {
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command))
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover))));
+                //?}
     }
 
     static void play(ServerPlayer p, SoundEvent sound, float volume, float pitch) {

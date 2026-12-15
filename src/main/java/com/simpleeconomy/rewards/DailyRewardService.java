@@ -72,6 +72,10 @@ public final class DailyRewardService {
         return consecutive || !settings.resetOnMissedDay() ? Math.addExact(status.streak(), 1) : 1;
     }
 
+    public static boolean shouldRemind(DailyStatus status, DailySettings settings) {
+        return settings.remindOnJoin() && !status.claimedToday();
+    }
+
     public static long rewardFor(int streak, DailySettings settings) {
         if (streak < 1) {
             throw new IllegalArgumentException("streak must be at least 1: " + streak);

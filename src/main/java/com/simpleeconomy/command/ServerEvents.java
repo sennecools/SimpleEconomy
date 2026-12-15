@@ -135,6 +135,7 @@ public final class ServerEvents {
             return;
         }
         CoinflipAnimator.tick(server);
+        runtime.dailyReminders().tick(runtime);
         int tick = server.getTickCount();
         if (tick % EXPIRY_INTERVAL_TICKS == 0) {
             runtime.coinflip().expireDue().exceptionally(failure -> {
@@ -148,7 +149,10 @@ public final class ServerEvents {
     }
 
     private static void playerJoined(ServerPlayer player) {
-        EconomyRuntime.current().ifPresent(runtime -> load(runtime, player));
+        EconomyRuntime.current().ifPresent(runtime -> {
+            load(runtime, player);
+            runtime.dailyReminders().schedule(player.getUUID(), runtime.server().getTickCount());
+        });
     }
 
     private static void load(EconomyRuntime runtime, ServerPlayer player) {

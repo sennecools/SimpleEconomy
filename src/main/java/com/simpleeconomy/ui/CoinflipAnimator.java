@@ -146,7 +146,7 @@ public final class CoinflipAnimator {
                 Money money = new Money(runtime.config().current().currency());
                 String rematch = "/coinflip " + money.formatPlain(challenge.stake()) + " "
                         + picked.name().toLowerCase(Locale.ROOT) + " " + opponent;
-                message.append(CoinflipText.command("[Rematch]", rematch,
+                message.append(Feedback.button("[Rematch]", rematch,
                         "Challenge " + opponent + " again for " + runtime.economy().format(challenge.stake()),
                         ChatFormatting.AQUA));
             }

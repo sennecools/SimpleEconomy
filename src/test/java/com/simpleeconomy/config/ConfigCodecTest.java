@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,7 +29,7 @@ class ConfigCodecTest {
         assertEquals(new MarketSettings(500, 9, 18, 100_000, 50_000, 86_400, 7, 100_000_000, 100_000, 32, true, 5),
                 config.market());
         assertEquals(new DailySettings(ZoneId.of("UTC"),
-                List.of(10_000L, 15_000L, 20_000L, 25_000L, 30_000L, 35_000L, 40_000L), Map.of(7, 50_000L), true),
+                List.of(10_000L, 15_000L, 20_000L, 25_000L, 30_000L, 35_000L, 40_000L), Map.of(7, 50_000L), true, true),
                 config.daily());
         assertEquals(new CoinflipSettings(true, 1_000, 10_000_000, 0, 120, 3, 60), config.coinflip());
         assertEquals(new InterestSettings(true, 100, 25_000, 0), config.interest());
@@ -41,6 +42,12 @@ class ConfigCodecTest {
         assertEquals("\"0.01\"", json.getAsJsonObject("accounts").get("minPayAmount").toString());
         assertEquals("\"250\"", json.getAsJsonObject("interest").get("maxPayout").toString());
         assertEquals(EconomyConfig.defaults(), ConfigCodec.parse(json.toString()));
+    }
+
+    @Test
+    void remindOnJoinIsOptionalAndOnByDefault() throws ConfigException {
+        assertTrue(ConfigCodec.parse(Snapshots.with("daily.remindOnJoin", null)).daily().remindOnJoin());
+        assertFalse(ConfigCodec.parse(Snapshots.with("daily.remindOnJoin", "false")).daily().remindOnJoin());
     }
 
     @Test
@@ -93,6 +100,7 @@ class ConfigCodecTest {
         invalid(cases, "daily.milestoneBonuses", "{\"0\":\"1\"}", "daily.milestoneBonuses.0:");
         invalid(cases, "daily.milestoneBonuses", "{\"07\":\"1\"}", "daily.milestoneBonuses.07:");
         invalid(cases, "daily.resetOnMissedDay", "null", "daily.resetOnMissedDay:");
+        invalid(cases, "daily.remindOnJoin", "1", "daily.remindOnJoin:");
         invalid(cases, "coinflip.minStake", "\"0\"", "coinflip.minStake:");
         invalid(cases, "coinflip.minStake", "\"200000\"", "coinflip.minStake:");
         invalid(cases, "coinflip.houseFeeBps", "-1", "coinflip.houseFeeBps:");
@@ -122,7 +130,7 @@ class ConfigCodecTest {
     @Test
     void recordsCopyCollections() {
         List<Long> rewards = new ArrayList<>(EconomyConfig.defaults().daily().cycleRewards());
-        DailySettings daily = new DailySettings(ZoneId.of("UTC"), rewards, Map.of(), true);
+        DailySettings daily = new DailySettings(ZoneId.of("UTC"), rewards, Map.of(), true, true);
         rewards.set(0, 1L);
         assertEquals(10_000L, daily.cycleRewards().get(0));
         assertThrows(UnsupportedOperationException.class, () -> daily.cycleRewards().set(0, 1L));

@@ -30,7 +30,8 @@ managed through menus instead of commands. Read [Upgrading from 1.x](#upgrading-
   cancel it.
 - **Admin shops:** server-owned shops with limited or unlimited stock, and an optional buyback price with a budget.
 - **Inbox:** bought, returned and withdrawn items go here. Items that do not fit stay until you claim them.
-- **Daily rewards:** a repeating 7, 14 or 30 day cycle with streak bonuses.
+- **Daily rewards:** a repeating 7, 14 or 30 day cycle with streak bonuses. Players who have not claimed today get a
+  clickable reminder shortly after joining (`daily.remindOnJoin`).
 - **Coinflip:** open or targeted challenges with the stake held in escrow. The result is saved before the
   animation plays.
 - **Weekly interest** on the lowest balance held during the previous week.
@@ -156,7 +157,8 @@ Rounding, skipped records and moved items are listed in the report and the serve
     "zone": "UTC",
     "cycleRewards": ["100", "150", "200", "250", "300", "350", "400"],
     "milestoneBonuses": { "7": "500" },
-    "resetOnMissedDay": true
+    "resetOnMissedDay": true,
+    "remindOnJoin": true
   },
   "coinflip": {
     "enabled": true,

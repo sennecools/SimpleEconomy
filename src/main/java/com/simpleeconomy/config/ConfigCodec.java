@@ -100,6 +100,7 @@ public final class ConfigCodec {
         new TreeMap<>(daily.milestoneBonuses())
                 .forEach((day, bonus) -> bonuses.addProperty(Integer.toString(day), money.formatPlain(bonus)));
         dailyJson.addProperty("resetOnMissedDay", daily.resetOnMissedDay());
+        dailyJson.addProperty("remindOnJoin", daily.remindOnJoin());
 
         CoinflipSettings coinflip = config.coinflip();
         JsonObject coinflipJson = child(root, "coinflip");
@@ -171,7 +172,7 @@ public final class ConfigCodec {
     }
 
     private static DailySettings daily(Node node, Money money) {
-        node.only("zone", "cycleRewards", "milestoneBonuses", "resetOnMissedDay");
+        node.only("zone", "cycleRewards", "milestoneBonuses", "resetOnMissedDay", "remindOnJoin");
         String zoneId = node.string("zone");
         ZoneId zone;
         try {
@@ -188,7 +189,9 @@ public final class ConfigCodec {
         for (String key : bonusNode.keys()) {
             bonuses.put(milestoneDay(key), bonusNode.money(key, money));
         }
-        return new DailySettings(zone, rewards, bonuses, node.bool("resetOnMissedDay"));
+        // Optional so that 2.0.0 config files without it keep loading.
+        boolean remindOnJoin = !node.has("remindOnJoin") || node.bool("remindOnJoin");
+        return new DailySettings(zone, rewards, bonuses, node.bool("resetOnMissedDay"), remindOnJoin);
     }
 
     private static int milestoneDay(String key) {
@@ -243,6 +246,10 @@ public final class ConfigCodec {
                 }
             }
             return this;
+        }
+
+        boolean has(String key) {
+            return json.has(key);
         }
 
         Set<String> keys() {

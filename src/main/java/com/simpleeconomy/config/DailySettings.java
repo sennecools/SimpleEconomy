@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 public record DailySettings(ZoneId zone, List<Long> cycleRewards, Map<Integer, Long> milestoneBonuses,
-        boolean resetOnMissedDay) {
+        boolean resetOnMissedDay, boolean remindOnJoin) {
 
     public DailySettings {
         Checks.required("daily.zone", zone);

@@ -33,7 +33,7 @@ public record EconomyConfig(int configVersion, Money.Currency currency, AccountS
                 new DailySettings(ZoneId.of("UTC"),
                         List.of(money.ofWhole(100), money.ofWhole(150), money.ofWhole(200), money.ofWhole(250),
                                 money.ofWhole(300), money.ofWhole(350), money.ofWhole(400)),
-                        Map.of(7, money.ofWhole(500)), true),
+                        Map.of(7, money.ofWhole(500)), true, true),
                 new CoinflipSettings(true, money.ofWhole(10), money.ofWhole(100_000), 0, 120, 3, 60),
                 new InterestSettings(true, 100, money.ofWhole(250), 0),
                 new StorageSettings(1024, 256, 5_000, 250, 15, 5));

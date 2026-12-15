@@ -1,0 +1,53 @@
+package com.simpleeconomy.command;
+
+import com.simpleeconomy.SimpleEconomy;
+import com.simpleeconomy.config.DailySettings;
+import com.simpleeconomy.rewards.DailyRewardService;
+import com.simpleeconomy.ui.DailyReminder;
+import com.simpleeconomy.ui.Feedback;
+import net.minecraft.server.level.ServerPlayer;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.UUID;
+
+/** Reminds joining players of an unclaimed daily reward, after the other login messages; main thread only. */
+final class DailyReminders {
+
+    private static final int DELAY_TICKS = 40;
+
+    private final Map<UUID, Integer> dueTicks = new HashMap<>();
+
+    void schedule(UUID player, int currentTick) {
+        dueTicks.put(player, currentTick + DELAY_TICKS);
+    }
+
+    void tick(EconomyRuntime runtime) {
+        int now = runtime.server().getTickCount();
+        for (Iterator<Map.Entry<UUID, Integer>> due = dueTicks.entrySet().iterator(); due.hasNext();) {
+            Map.Entry<UUID, Integer> entry = due.next();
+            if (entry.getValue() <= now) {
+                due.remove();
+                ServerPlayer player = runtime.server().getPlayerList().getPlayer(entry.getKey());
+                if (player != null && Permissions.check(player, Permissions.DAILY)) {
+                    remind(runtime, player);
+                }
+            }
+        }
+    }
+
+    private static void remind(EconomyRuntime runtime, ServerPlayer player) {
+        runtime.daily().status(player.getUUID()).whenCompleteAsync((status, failure) -> {
+            if (failure != null) {
+                SimpleEconomy.LOGGER.warn("Could not check the daily reward of {}", player.getUUID(), failure);
+                return;
+            }
+            DailySettings settings = runtime.config().current().daily();
+            if (runtime.server().isSameThread() && !player.hasDisconnected()
+                    && DailyRewardService.shouldRemind(status, settings)) {
+                Feedback.info(player, DailyReminder.message(DailyRewardService.nextStreak(status, settings)));
+            }
+        }, runtime.mainThread());
+    }
+}

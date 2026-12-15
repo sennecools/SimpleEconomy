@@ -133,7 +133,7 @@ public record AccountSettings(long startingBalance, long maxBalance, long minPay
 public record MarketSettings(int salesTaxBps, int baseSlots, int maxExtraSlots, long extraSlotPrice, long featuredPrice,
         long featuredDurationSeconds, int maxFeaturedListings, long maxUnitPrice, long maxListingStock,
         int maxShopNameLength, boolean buyOrdersEnabled, int maxOpenBuyOrders)
-public record DailySettings(ZoneId zone, List<Long> cycleRewards, Map<Integer, Long> milestoneBonuses, boolean resetOnMissedDay)
+public record DailySettings(ZoneId zone, List<Long> cycleRewards, Map<Integer, Long> milestoneBonuses, boolean resetOnMissedDay, boolean remindOnJoin)
 public record CoinflipSettings(boolean enabled, long minStake, long maxStake, int houseFeeBps, long challengeTimeoutSeconds,
         int maxOpenChallengesPerPlayer, int animationTicks)
 public record InterestSettings(boolean enabled, int rateBps, long maxPayout, long minimumBalance)
@@ -158,7 +158,7 @@ page/top sizes 1..100.
 
 Defaults: currency `DEFAULT_CURRENCY`; accounts `100`, `1000000000`, `0.01`, 10, 10; market 500 bps, 9 base, 18 extra,
 `1000`, `500`, 86 400 s, 7, `1000000`, 100 000, 32, true, 5; daily `UTC`, `[100,150,200,250,300,350,400]`,
-`{7: 500}`, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
+`{7: 500}`, true, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
 storage 1024, 256, 5000 ms, 250 ms, 15 s, 5.
 
 Hot reload (`/simpleeconomy reload`): `currency.decimals` change is rejected (error, must match DB `meta.currency_decimals`);
@@ -512,6 +512,7 @@ public final class DailyRewardService {
     public CompletableFuture<DailyClaim> claim(UUID player);
     public CompletableFuture<DailyStatus> status(UUID player);
     public static int nextStreak(DailyStatus status, DailySettings settings);
+    public static boolean shouldRemind(DailyStatus status, DailySettings settings);
     public static long rewardFor(int streak, DailySettings settings);   // cycleRewards[(streak - 1) % size]
 }
 public record DailyClaim(DailyClaim.Status status, int streak, long reward, long milestoneBonus, Optional<TransactionResult> ledger)
@@ -898,6 +899,7 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
   `handoffs.recover(InventoryPort.of(player))` → inbox notice.
 - `PlayerEvent.Clone` (NeoForge only): `InventoryEvents.onClone`.
 - `ServerTickEvent.Post` / `END_SERVER_TICK`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
+  the daily reminder 40 ticks after a join, when `shouldRemind` and the player has `DAILY`;
   `interest.payCompletedWeek()` every 6000 ticks.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
 - `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, close open `ServerMenu`s, stop accepting new UI actions.

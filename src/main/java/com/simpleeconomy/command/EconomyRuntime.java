@@ -42,6 +42,7 @@ public final class EconomyRuntime {
     private final CoinflipService coinflip;
     private final InterestService interest;
     private final LegacySavedDataImporter legacyImporter;
+    private final DailyReminders dailyReminders = new DailyReminders();
     private boolean stopping;
 
     private EconomyRuntime(MinecraftServer server, MainThreadExecutor mainThread, Clock clock, ConfigService config,
@@ -177,6 +178,10 @@ public final class EconomyRuntime {
 
     public DailyRewardService daily() {
         return daily;
+    }
+
+    DailyReminders dailyReminders() {
+        return dailyReminders;
     }
 
     public CoinflipService coinflip() {
