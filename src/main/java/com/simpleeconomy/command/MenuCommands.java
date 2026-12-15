@@ -13,7 +13,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 import java.util.function.Consumer;
 
-/** /menu, /shops, /shop, /inbox and /daily. */
+/** /menu, /economy, /shops, /shop, /inbox and /daily. */
 final class MenuCommands {
 
     private MenuCommands() {
@@ -21,6 +21,8 @@ final class MenuCommands {
 
     static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         screen(dispatcher, "menu", Permissions.USE, HubScreen::open);
+        // Registered twice: Brigadier redirects cannot execute an argument-less command.
+        screen(dispatcher, "economy", Permissions.USE, HubScreen::open);
         screen(dispatcher, "shops", Permissions.SHOP, MarketScreen::open);
         screen(dispatcher, "inbox", Permissions.USE, InboxScreen::open);
         screen(dispatcher, "daily", Permissions.DAILY, DailyScreen::open);

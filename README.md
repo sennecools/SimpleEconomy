@@ -39,7 +39,7 @@ managed through menus instead of commands. Read [Upgrading from 1.x](#upgrading-
 
 | Command | Description | Permission node |
 |---|---|---|
-| `/menu` | Main menu | `simpleeconomy.use` |
+| `/menu`, `/economy` | Main menu | `simpleeconomy.use` |
 | `/bal` | Your balance | `simpleeconomy.use` |
 | `/bal <player>` | Another player's balance | `simpleeconomy.balance.others` |
 | `/pay <player> <amount>` | Send money | `simpleeconomy.pay` |

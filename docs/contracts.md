@@ -831,7 +831,7 @@ the main thread, check `player.hasDisconnected()` and the open view, then `redra
 ### 12.2 Entry points (static, main thread)
 | Class | Method | Lane |
 |---|---|---|
-| `HubScreen` | `open(ServerPlayer)` — `/menu` | hub |
+| `HubScreen` | `open(ServerPlayer)` — `/menu`, `/economy` | hub |
 | `DailyScreen` | `open(ServerPlayer)` — `/daily` | hub |
 | `CoinflipLobbyScreen` | `open(ServerPlayer)` — `/coinflip` | hub |
 | `CoinflipAnimator` | `play(MinecraftServer, CoinflipChallenge)`, `tick(MinecraftServer)` | hub |
@@ -904,7 +904,7 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
 - `ServerStoppedEvent` / `SERVER_STOPPED`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
 
 ### 13.4 Commands
-`/menu`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,
+`/menu`, `/economy`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,
 `/inbox`, `/daily`, `/coinflip [<amount> [heads|tails] [player]] | accept <id> | cancel <id>`,
 `/eco add|remove|set <player> <amount>`, `/eco import-legacy [--dry-run]`, `/simpleeconomy reload`. Amounts parse with
 `Money.parse`; offline players resolve through `EconomyCache.byName`. Each command execution uses a fresh `requestId`.
