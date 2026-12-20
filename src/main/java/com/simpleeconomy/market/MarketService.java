@@ -651,6 +651,7 @@ public final class MarketService {
                 stock.isPresent() && stock.getAsLong() < 0 ? MarketStatus.INVALID : null,
                 stock.isPresent() && stock.getAsLong() > settings.maxListingStock() ? MarketStatus.LIMIT_EXCEEDED : null,
                 buybackUnitPrice.isPresent() ? priceProblem(buybackUnitPrice.getAsLong(), settings) : null,
+                buybackUnitPrice.isPresent() && buybackUnitPrice.getAsLong() > unitPrice ? MarketStatus.INVALID : null,
                 buybackBudget.isPresent() && (buybackBudget.getAsLong() < 0 || buybackUnitPrice.isEmpty())
                         ? MarketStatus.INVALID : null);
         if (invalid != null) {
@@ -915,6 +916,9 @@ public final class MarketService {
         if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision
                 || listing.buybackUnitPrice().isEmpty() || listing.buybackUnitPrice().getAsLong() != expectedUnitPrice) {
             return MarketStatus.STALE_TERMS;
+        }
+        if (listing.buybackUnitPrice().getAsLong() > listing.unitPrice()) {
+            return MarketStatus.INVALID;
         }
         long paid;
         try {

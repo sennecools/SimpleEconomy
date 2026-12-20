@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -453,6 +454,41 @@ class MarketServiceTest {
         openShop();
         assertEquals(MarketStatus.INVALID, market.sellToBuyback(seller, list(DIAMOND, 1, PRICE).listingId(), 1, PRICE, 1)
                 .join().status());
+    }
+
+    @Test
+    void adminBuybackCannotExceedTheSalePrice() throws Exception {
+        UUID admin = UUID.randomUUID();
+        ShopRecord shop = market.createAdminShop(admin, "Server").join().value().orElseThrow();
+        assertEquals(MarketStatus.INVALID, market.upsertAdminListing(admin, shop.shopId(), Optional.empty(), 0, DIAMOND,
+                "Diamond", MarketCategory.MISC, OptionalLong.empty(), PRICE, OptionalLong.of(PRICE + 1),
+                OptionalLong.empty()).join().status());
+        ListingRecord listing = market.upsertAdminListing(admin, shop.shopId(), Optional.empty(), 0, DIAMOND, "Diamond",
+                MarketCategory.MISC, OptionalLong.empty(), PRICE, OptionalLong.of(PRICE), OptionalLong.empty())
+                .join().value().orElseThrow();
+        assertEquals(MarketStatus.INVALID, market.upsertAdminListing(admin, shop.shopId(), Optional.of(listing.listingId()),
+                1, DIAMOND, "Diamond", MarketCategory.MISC, OptionalLong.empty(), PRICE, OptionalLong.of(PRICE + 1),
+                OptionalLong.empty()).join().status());
+        assertEquals(1, market.view().listing(listing.listingId()).orElseThrow().revision());
+
+        seller.give(DIAMOND, 1);
+        MarketResult<Buyback> sold = market.sellToBuyback(seller, listing.listingId(), 1, PRICE, 1).join();
+        assertEquals(MarketStatus.SUCCESS, sold.status());
+        assertEquals(PRICE, sold.value().orElseThrow().totalPaid());
+
+        kit.db.writeBlocking("test.legacyBuyback", tx -> {
+            try (PreparedStatement update = tx.connection().prepareStatement(
+                    "UPDATE listings SET buyback_unit_price = ?, revision = revision + 1 WHERE listing_id = ?")) {
+                update.setLong(1, PRICE + 1);
+                update.setString(2, listing.listingId().toString());
+                return update.executeUpdate();
+            }
+        });
+        market.start();
+        seller.give(DIAMOND, 1);
+        assertEquals(MarketStatus.INVALID, market.sellToBuyback(seller, listing.listingId(), 2, PRICE + 1, 1).join()
+                .status());
+        assertEquals(PRICE, kit.balance(sellerId));
     }
 
     @Test

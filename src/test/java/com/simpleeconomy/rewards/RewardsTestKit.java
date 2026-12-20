@@ -51,6 +51,14 @@ final class RewardsTestKit implements AutoCloseable {
         assertEquals(TransactionResult.Status.SUCCESS, result.status(), "withdrawing from " + player);
     }
 
+    void activity(UUID player) {
+        String key = UUID.randomUUID().toString();
+        TransactionResult deposit = economy.deposit(player, 1, "test activity", "dep-" + key).join();
+        assertEquals(TransactionResult.Status.SUCCESS, deposit.status(), "deposit activity " + player);
+        TransactionResult withdraw = economy.withdraw(player, 1, "test activity", "wd-" + key).join();
+        assertEquals(TransactionResult.Status.SUCCESS, withdraw.status(), "withdraw activity " + player);
+    }
+
     long balance(UUID player) {
         return economy.cache().get(player).map(snapshot -> snapshot.balance()).orElse(0L);
     }

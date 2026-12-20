@@ -90,20 +90,22 @@ public final class InterestService {
             return CompletableFuture.completedFuture(new InterestRun(week, false, 0, 0));
         }
         long weekEnd = thisMonday.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+        long weekStart = thisMonday.minusWeeks(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
         return db.write("interest.begin", tx -> begin(tx, week)).thenCompose(completed -> {
             if (completed.isPresent()) {
                 return CompletableFuture.completedFuture(completed.get());
             }
-            return payFrom(week, weekEnd, settings, "").thenCompose(ignored ->
+            return payFrom(week, weekStart, weekEnd, settings, "").thenCompose(ignored ->
                     db.write("interest.finish", tx -> finish(tx, week)));
         });
     }
 
-    private CompletableFuture<Void> payFrom(String week, long weekEnd, InterestSettings settings, String afterAccount) {
-        return db.write("interest.chunk", tx -> payChunk(tx, week, weekEnd, settings, afterAccount))
+    private CompletableFuture<Void> payFrom(String week, long weekStart, long weekEnd, InterestSettings settings,
+            String afterAccount) {
+        return db.write("interest.chunk", tx -> payChunk(tx, week, weekStart, weekEnd, settings, afterAccount))
                 .thenCompose(next -> next.isEmpty()
                         ? CompletableFuture.<Void>completedFuture(null)
-                        : payFrom(week, weekEnd, settings, next.get()));
+                        : payFrom(week, weekStart, weekEnd, settings, next.get()));
     }
 
     private static Optional<InterestRun> begin(Tx tx, String week) throws SQLException {
@@ -128,24 +130,33 @@ public final class InterestService {
         return Optional.empty();
     }
 
-    private Optional<String> payChunk(Tx tx, String week, long weekEnd, InterestSettings settings, String afterAccount)
-            throws SQLException {
+    private Optional<String> payChunk(Tx tx, String week, long weekStart, long weekEnd, InterestSettings settings,
+            String afterAccount) throws SQLException {
         Connection connection = tx.connection();
         List<UUID> accounts = new ArrayList<>(CHUNK_SIZE);
         List<Long> minimums = new ArrayList<>(CHUNK_SIZE);
+        List<Boolean> active = new ArrayList<>(CHUNK_SIZE);
         try (PreparedStatement select = connection.prepareStatement("""
-                SELECT a.account_id, m.min_balance FROM accounts a
+                SELECT a.account_id, m.min_balance,
+                       EXISTS (SELECT 1 FROM ledger_entry e JOIN ledger_tx t ON t.tx_seq = e.tx_seq
+                               WHERE e.account_id = a.account_id AND t.created_at >= ? AND t.created_at < ?
+                                 AND t.type NOT IN ('STARTING_GRANT', 'ADMIN_ADD', 'ADMIN_REMOVE', 'ADMIN_SET',
+                                                    'DAILY_REWARD', 'INTEREST', 'LEGACY_IMPORT'))
+                FROM accounts a
                 LEFT JOIN account_week_min m ON m.account_id = a.account_id AND m.iso_week = ?
                 WHERE a.kind = 'PLAYER' AND a.account_id > ?
                 ORDER BY a.account_id LIMIT ?""")) {
-            select.setString(1, week);
-            select.setString(2, afterAccount);
-            select.setInt(3, CHUNK_SIZE);
+            select.setLong(1, weekStart);
+            select.setLong(2, weekEnd);
+            select.setString(3, week);
+            select.setString(4, afterAccount);
+            select.setInt(5, CHUNK_SIZE);
             try (ResultSet rows = select.executeQuery()) {
                 while (rows.next()) {
                     accounts.add(UUID.fromString(rows.getString(1)));
                     long min = rows.getLong(2);
                     minimums.add(rows.wasNull() ? -1L : min);
+                    active.add(rows.getInt(3) != 0);
                 }
             }
         }
@@ -153,6 +164,9 @@ public final class InterestService {
         long total = 0;
         for (int i = 0; i < accounts.size(); i++) {
             UUID account = accounts.get(i);
+            if (!active.get(i)) {
+                continue;
+            }
             long min = minimums.get(i) >= 0 ? minimums.get(i) : balanceBefore(connection, account, weekEnd);
             if (min < settings.minimumBalance()) {
                 continue;

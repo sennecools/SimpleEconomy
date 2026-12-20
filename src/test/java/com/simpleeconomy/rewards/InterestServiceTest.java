@@ -62,6 +62,9 @@ class InterestServiceTest {
         kit.take(dipped, 40_000);
         kit.fund(dipped, 50_000);
         kit.fund(newcomer, 500_000);
+        kit.activity(dipped);
+        kit.activity(rich);
+        kit.activity(lateDeposit);
         kit.clock.set(WEEK_51_MONDAY);
         kit.fund(lateDeposit, 1_000_000);
         kit.clock.set(WEEK_51);
@@ -87,6 +90,9 @@ class InterestServiceTest {
         UUID large = UUID.randomUUID();
         kit.fund(small, 9_999);
         kit.fund(large, 10_000);
+        kit.clock.set(WEEK_50);
+        kit.activity(small);
+        kit.activity(large);
         kit.clock.set(WEEK_51);
         kit.configure(c -> withInterest(c, new InterestSettings(false, 100, 25_000, 10_000)));
         assertEquals(new InterestRun("2026-W50", false, 0, 0), interest.payCompletedWeek().join());
@@ -105,6 +111,10 @@ class InterestServiceTest {
             UUID player = UUID.randomUUID();
             players.add(player);
             kit.fund(player, 10_000);
+        }
+        kit.clock.set(WEEK_50);
+        for (UUID player : players) {
+            kit.activity(player);
         }
         kit.clock.set(WEEK_51);
         InterestRun run = interest.payCompletedWeek().join();
@@ -128,13 +138,43 @@ class InterestServiceTest {
     void onlyPaysThePreviousWeekWithoutBackPay() throws Exception {
         UUID player = UUID.randomUUID();
         kit.fund(player, 100_000);
+        kit.clock.set(WEEK_50);
+        kit.activity(player);
         kit.clock.set(WEEK_51);
         assertEquals("2026-W50", interest.payCompletedWeek().join().isoWeek());
+        kit.clock.set(Instant.parse("2026-12-22T10:00:00Z"));
+        kit.activity(player);
         kit.clock.set(Instant.parse("2026-12-30T10:00:00Z"));
         InterestRun later = interest.payCompletedWeek().join();
         assertEquals(new InterestRun("2026-W52", false, 1, 1_010), later);
         assertEquals(0, kit.count("SELECT COUNT(*) FROM interest_runs WHERE iso_week = '2026-W51'"));
         assertEquals(102_010, kit.balance(player));
+    }
+
+    @Test
+    void requiresMeaningfulActivityInThePaidWeek() throws Exception {
+        UUID active = UUID.randomUUID();
+        UUID dormant = UUID.randomUUID();
+        UUID adminOnly = UUID.randomUUID();
+        UUID earlier = UUID.randomUUID();
+        kit.fund(active, 100_000);
+        kit.fund(dormant, 100_000);
+        kit.fund(adminOnly, 100_000);
+        kit.fund(earlier, 100_000);
+        kit.activity(earlier);
+        kit.clock.set(WEEK_50);
+        kit.activity(active);
+        kit.fund(adminOnly, 1_000);
+        kit.clock.set(WEEK_51);
+
+        InterestRun run = interest.payCompletedWeek().join();
+        assertEquals(new InterestRun("2026-W50", false, 1, 1_000), run);
+        assertEquals(101_000, kit.balance(active));
+        assertEquals(100_000, kit.balance(dormant));
+        assertEquals(101_000, kit.balance(adminOnly));
+        assertEquals(100_000, kit.balance(earlier));
+        assertEquals(0, kit.count("SELECT COUNT(*) FROM ledger_tx WHERE type = 'INTEREST' AND idempotency_key = ?",
+                "interest:" + dormant + ":2026-W50"));
     }
 
     private static EconomyConfig withInterest(EconomyConfig c, InterestSettings interest) {

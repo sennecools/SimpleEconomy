@@ -1,6 +1,7 @@
 package com.simpleeconomy.ui;
 
 import com.simpleeconomy.command.EconomyRuntime;
+import com.simpleeconomy.core.Money;
 import com.simpleeconomy.market.MarketStatus;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -9,6 +10,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
 
 final class ShopSellScreen extends ShopDraftScreen {
     ShopSellScreen(ServerPlayer player, Runnable back) {
@@ -49,11 +53,23 @@ final class ShopSellScreen extends ShopDraftScreen {
             set(31, ShopUi.button(Items.GRAY_CONCRETE,
                     ShopUi.text("Choose an item, quantity and price", ChatFormatting.GRAY)));
         } else {
+            long taxBps = runtime.config().current().market().salesTaxBps();
+            List<Component> lore = new ArrayList<>();
+            lore.add(ShopUi.text(quantity + "x " + displayName, ChatFormatting.WHITE));
+            lore.add(ShopUi.text(ShopUi.money(runtime, unitPrice) + " each", ChatFormatting.GOLD));
+            try {
+                long gross = Money.multiply(unitPrice, quantity);
+                long tax = Money.basisPoints(gross, taxBps, RoundingMode.FLOOR);
+                lore.add(ShopUi.text("Gross: " + ShopUi.money(runtime, gross), ChatFormatting.WHITE));
+                lore.add(ShopUi.text("Tax: " + ShopUi.money(runtime, tax) + " ("
+                        + BigDecimal.valueOf(taxBps, 2).toPlainString() + "%)", ChatFormatting.GRAY));
+                lore.add(ShopUi.text("Net payout: " + ShopUi.money(runtime, Money.subtract(gross, tax)),
+                        ChatFormatting.GREEN));
+            } catch (ArithmeticException e) {
+                lore.add(ShopUi.text("Total is too large", ChatFormatting.RED));
+            }
             button(31, ShopUi.button(Items.LIME_CONCRETE, ShopUi.text("List for sale", ChatFormatting.GREEN),
-                    ShopUi.text(quantity + "x " + displayName, ChatFormatting.WHITE),
-                    ShopUi.text(ShopUi.money(runtime, unitPrice) + " each", ChatFormatting.GOLD),
-                    ShopUi.text("Sales tax: " + BigDecimal.valueOf(runtime.config().current().market().salesTaxBps(), 2)
-                            .toPlainString() + "%", ChatFormatting.GRAY)), click -> list(runtime));
+                    lore.toArray(Component[]::new)), click -> list(runtime));
         }
     }
 
