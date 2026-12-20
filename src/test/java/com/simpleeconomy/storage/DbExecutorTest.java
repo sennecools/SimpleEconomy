@@ -349,7 +349,7 @@ class DbExecutorTest {
         assertEquals(target.toAbsolutePath(), await(db.backup(target)));
         try (Connection copy = raw(target)) {
             assertEquals(1, count(copy, "SELECT COUNT(*) FROM accounts"));
-            assertEquals(1, count(copy, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(2, count(copy, "SELECT MAX(version) FROM schema_migrations"));
         }
         assertInstanceOf(StorageException.class, failure(db.backup(target)));
         assertEquals(DbExecutor.State.OPEN, db.state());

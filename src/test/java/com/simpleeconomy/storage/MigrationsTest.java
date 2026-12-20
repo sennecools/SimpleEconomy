@@ -30,7 +30,7 @@ class MigrationsTest {
             "ledger_entry", "account_week_min", "interest_runs", "daily_rewards", "coinflip_challenges", "shops",
             "listings", "favorite_shops", "buy_orders", "handoff_journal", "inbox_items", "legacy_imports",
             "legacy_history");
-    private static final Migration V2 = new Migration(2, "extra", "CREATE TABLE extra (x INTEGER NOT NULL) STRICT;");
+    private static final Migration V3 = new Migration(3, "extra", "CREATE TABLE extra (x INTEGER NOT NULL) STRICT;");
 
     @TempDir
     Path dir;
@@ -54,7 +54,7 @@ class MigrationsTest {
     void allIsContiguousAndStartsWithInitial() {
         assertEquals(1, Migrations.ALL.get(0).version());
         assertEquals("initial", Migrations.ALL.get(0).name());
-        assertThrows(IllegalArgumentException.class, () -> Migrations.checked(List.of(V2)));
+        assertThrows(IllegalArgumentException.class, () -> Migrations.checked(List.of(V3)));
         assertThrows(IllegalArgumentException.class, () -> new Migration(0, "zero", "SELECT 1"));
     }
 
@@ -77,8 +77,10 @@ class MigrationsTest {
             assertEquals(new TreeSet<>(V1_TABLES), all);
             assertEquals(all, strict);
             assertEquals(4, count(c, "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'ledger_%'"));
-            assertEquals("1|initial|" + CLOCK.millis(),
-                    string(c, "SELECT version || '|' || name || '|' || applied_at FROM schema_migrations"));
+            assertEquals("2|daily grace days|" + CLOCK.millis(),
+                    string(c, "SELECT version || '|' || name || '|' || applied_at FROM schema_migrations "
+                            + "ORDER BY version DESC LIMIT 1"));
+            assertEquals(1, count(c, "SELECT COUNT(*) FROM pragma_table_info('daily_rewards') WHERE name = 'grace_days'"));
             assertEquals(Long.toString(CLOCK.millis()), string(c, "SELECT value FROM meta WHERE key = 'created_at'"));
             assertEquals("wal", string(c, "PRAGMA journal_mode"));
         }
@@ -94,28 +96,28 @@ class MigrationsTest {
             Files.writeString(dir.resolve("economy.sqlite.v1-2026010100000" + i + ".bak"), "old");
         }
         Files.writeString(dir.resolve("other.sqlite.v1-20250101000000.bak"), "unrelated");
-        List<Migration> withV2 = new ArrayList<>(Migrations.ALL);
-        withV2.add(V2);
-        openAndClose(withV2, 3);
-        Path fresh = dir.resolve("economy.sqlite.v1-20261215100000.bak");
+        List<Migration> withV3 = new ArrayList<>(Migrations.ALL);
+        withV3.add(V3);
+        openAndClose(withV3, 3);
+        Path fresh = dir.resolve("economy.sqlite.v2-20261215100000.bak");
         assertEquals(List.of(dir.resolve("economy.sqlite.v1-20260101000003.bak"),
                 dir.resolve("economy.sqlite.v1-20260101000004.bak"), fresh,
                 dir.resolve("other.sqlite.v1-20250101000000.bak")), backups());
         try (Connection backup = raw(fresh)) {
-            assertEquals(1, count(backup, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(2, count(backup, "SELECT MAX(version) FROM schema_migrations"));
             assertEquals(0, count(backup, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'extra'"));
         }
         try (Connection c = raw(file())) {
-            assertEquals(2, count(c, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(3, count(c, "SELECT MAX(version) FROM schema_migrations"));
             assertEquals(1, count(c, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'extra'"));
         }
     }
 
     @Test
     void newerDatabaseIsRefused() throws Exception {
-        List<Migration> withV2 = new ArrayList<>(Migrations.ALL);
-        withV2.add(V2);
-        openAndClose(withV2, 5);
+        List<Migration> withV3 = new ArrayList<>(Migrations.ALL);
+        withV3.add(V3);
+        openAndClose(withV3, 5);
         StorageException error = assertThrows(StorageException.class,
                 () -> DbExecutor.open(file(), settings(), Runnable::run, CLOCK));
         assertTrue(error.getMessage().contains("newer"), error.getMessage());
@@ -124,7 +126,8 @@ class MigrationsTest {
     @Test
     void renamedAppliedMigrationIsRefused() throws Exception {
         openAndClose(Migrations.ALL, 5);
-        List<Migration> renamed = List.of(new Migration(1, "renamed", Migrations.ALL.get(0).sql()));
+        List<Migration> renamed = List.of(new Migration(1, "initial", Migrations.ALL.get(0).sql()),
+                new Migration(2, "renamed", Migrations.ALL.get(1).sql()));
         assertThrows(StorageException.class, () -> DbExecutor.open(file(), settings(), Runnable::run, CLOCK, renamed));
     }
 
@@ -141,13 +144,13 @@ class MigrationsTest {
     @Test
     void failedMigrationRollsBackCompletely() throws Exception {
         openAndClose(Migrations.ALL, 5);
-        Migration broken = new Migration(2, "broken", "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO nowhere VALUES (1);");
+        Migration broken = new Migration(3, "broken", "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO nowhere VALUES (1);");
         List<Migration> withBroken = new ArrayList<>(Migrations.ALL);
         withBroken.add(broken);
         assertThrows(StorageException.class,
                 () -> DbExecutor.open(file(), settings(), Runnable::run, CLOCK, withBroken));
         try (Connection c = raw(file())) {
-            assertEquals(1, count(c, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(2, count(c, "SELECT MAX(version) FROM schema_migrations"));
             assertEquals(0, count(c, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'half'"));
         }
         openAndClose(Migrations.ALL, 5);

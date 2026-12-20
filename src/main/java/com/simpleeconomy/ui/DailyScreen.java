@@ -96,6 +96,7 @@ public final class DailyScreen implements MenuView {
         canvas.set(8, Icons.button(Items.BOOK, HubSupport.text("Your streak", ChatFormatting.YELLOW), List.of(
                 HubSupport.text("Current: " + (claimedToday ? focus : focus - 1), ChatFormatting.GRAY),
                 HubSupport.text("Best: " + status.bestStreak(), ChatFormatting.GRAY),
+                HubSupport.text("Grace days: " + status.graceDays(), ChatFormatting.GRAY),
                 HubSupport.text("Time zone: " + settings.zone().getId(), ChatFormatting.DARK_GRAY))));
 
         List<Component> claimLore = rewardLore(runtime, focus);
@@ -224,7 +225,8 @@ public final class DailyScreen implements MenuView {
                 boolean atLimit = claim.ledger()
                         .map(result -> result.status() == TransactionResult.Status.LIMIT_EXCEEDED).orElse(false);
                 Feedback.error(player, Component.literal(atLimit
-                        ? "Your balance is at the maximum" : "Could not claim your daily reward"));
+                        ? "Balance at maximum; streak day " + claim.streak() + " preserved"
+                        : "Could not claim your daily reward"));
             }
         }
     }

@@ -27,7 +27,7 @@ menus.
 - **Marketplace:** search, sort and filter every shop. Sales tax and paid featured listings are optional.
 - **Buy orders:** offer a price for an item and let other players fill it.
 - **Admin shops:** server-owned stock, limited or unlimited, with optional buyback.
-- **Daily rewards:** a 7, 14 or 30 day cycle with streak bonuses and a clickable reminder when you join.
+- **Daily rewards:** a 7, 14 or 30 day cycle with streak bonuses, escalating milestone bonuses on days 7, 14 and 28, a weekly grace day that protects one missed day, and a clickable reminder when you join.
 - **Coinflip:** challenge everyone or one player.
 - **Weekly interest** on savings, with a rate and a payout cap you set.
 

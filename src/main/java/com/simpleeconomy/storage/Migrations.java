@@ -190,7 +190,13 @@ public final class Migrations {
             CREATE INDEX legacy_history_account ON legacy_history(account_id, occurred_at);
             """;
 
-    public static final List<Migration> ALL = checked(List.of(new Migration(1, "initial", V1_INITIAL)));
+    private static final String V2_DAILY_GRACE = """
+            ALTER TABLE daily_rewards ADD COLUMN grace_days INTEGER NOT NULL DEFAULT 0 CHECK (grace_days >= 0);
+            """;
+
+    public static final List<Migration> ALL = checked(List.of(
+            new Migration(1, "initial", V1_INITIAL),
+            new Migration(2, "daily grace days", V2_DAILY_GRACE)));
 
     private Migrations() {
     }

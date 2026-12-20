@@ -29,7 +29,8 @@ class ConfigCodecTest {
         assertEquals(new MarketSettings(500, 9, 18, 100_000, 50_000, 86_400, 7, 100_000_000, 100_000, 32, true, 5),
                 config.market());
         assertEquals(new DailySettings(ZoneId.of("UTC"),
-                List.of(10_000L, 15_000L, 20_000L, 25_000L, 30_000L, 35_000L, 40_000L), Map.of(7, 50_000L), true, true),
+                List.of(10_000L, 15_000L, 20_000L, 25_000L, 30_000L, 35_000L, 40_000L),
+                Map.of(7, 50_000L, 14, 150_000L, 28, 500_000L), true, true),
                 config.daily());
         assertEquals(new CoinflipSettings(true, 1_000, 10_000_000, 0, 120, 3, 60), config.coinflip());
         assertEquals(new InterestSettings(true, 100, 25_000, 0), config.interest());

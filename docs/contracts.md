@@ -158,7 +158,7 @@ page/top sizes 1..100.
 
 Defaults: currency `DEFAULT_CURRENCY`; accounts `100`, `1000000000`, `0.01`, 10, 10; market 500 bps, 9 base, 18 extra,
 `1000`, `500`, 86 400 s, 7, `1000000`, 100 000, 32, true, 5; daily `UTC`, `[100,150,200,250,300,350,400]`,
-`{7: 500}`, true, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
+`{7: 500, 14: 1500, 28: 5000}`, true, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
 storage 1024, 256, 5000 ms, 250 ms, 15 s, 5.
 
 Hot reload (`/simpleeconomy reload`): `currency.decimals` change is rejected (error, must match DB `meta.currency_decimals`);
@@ -298,6 +298,7 @@ CREATE TABLE daily_rewards (
   best_streak INTEGER NOT NULL CHECK (best_streak >= streak),
   last_claim_day TEXT CHECK (last_claim_day IS NULL OR length(last_claim_day) = 10),
   total_claims INTEGER NOT NULL DEFAULT 0 CHECK (total_claims >= 0),
+  grace_days INTEGER NOT NULL DEFAULT 0 CHECK (grace_days >= 0),
   updated_at INTEGER NOT NULL
 ) STRICT;
 
@@ -512,12 +513,15 @@ public final class DailyRewardService {
     public CompletableFuture<DailyClaim> claim(UUID player);
     public CompletableFuture<DailyStatus> status(UUID player);
     public static int nextStreak(DailyStatus status, DailySettings settings);
+    public static boolean usesGrace(DailyStatus status, DailySettings settings);
+    public static int graceAfterClaim(DailyStatus status, DailySettings settings, int streak);
     public static boolean shouldRemind(DailyStatus status, DailySettings settings);
     public static long rewardFor(int streak, DailySettings settings);   // cycleRewards[(streak - 1) % size]
 }
 public record DailyClaim(DailyClaim.Status status, int streak, long reward, long milestoneBonus, Optional<TransactionResult> ledger)
     enum Status { CLAIMED, ALREADY_CLAIMED, BUSY, UNAVAILABLE, FAILED }
-public record DailyStatus(int streak, int bestStreak, Optional<LocalDate> lastClaimDay, LocalDate today)
+public record DailyStatus(int streak, int bestStreak, Optional<LocalDate> lastClaimDay, LocalDate today, int graceDays)
+    // legacy 4-argument constructor defaults graceDays to 0
 public final class CoinflipService {
     public CoinflipService(DbExecutor db, EconomyService economy, Supplier<EconomyConfig> config, Clock clock,
                            RandomGenerator random, Consumer<CoinflipEvent> events);   // production: new SecureRandom()
@@ -548,8 +552,12 @@ public sealed interface CoinflipEvent {
   Process in chunks of ≤ 200 accounts per write; `interest_runs` row marks start and completion. Triggered at startup and
   every 6000 ticks.
 - **Daily**: day = `LocalDate.now(clock.withZone(daily.zone))`. Same day → `ALREADY_CLAIMED`; previous day →
-  `streak + 1`; otherwise `resetOnMissedDay ? 1 : streak + 1`. One tx: upsert `daily_rewards`, post `DAILY_REWARD`
-  MINT→player for `rewardFor(streak) + milestoneBonuses.getOrDefault(streak, 0)`, key `daily:<player>:<yyyy-MM-dd>`.
+  `streak + 1`; one missed day with `graceDays > 0` (and `resetOnMissedDay`) consumes a grace day and continues at
+  `streak + 1`; otherwise `resetOnMissedDay ? 1 : streak + 1`. Every 7th streak day earns one grace day, capped at 1.
+  One tx: upsert `daily_rewards`, post `DAILY_REWARD` MINT→player for `rewardFor(streak) +
+  milestoneBonuses.getOrDefault(streak, 0)`, key `daily:<player>:<yyyy-MM-dd>`. If the ledger rejects the payout with
+  `LIMIT_EXCEEDED` (balance at maximum), the streak and claim day are still recorded and the result is `FAILED` with the
+  rejected ledger result.
 - **Coinflip**: `create` = insert OPEN row + post `COINFLIP_ESCROW` creator→ESCROW in one tx.
   `accept` = one tx: `UPDATE ... SET state='SETTLED', acceptor_id, outcome, winner_id, fee, resolved_at WHERE
   challenge_id=? AND state='OPEN' AND expires_at>now` (0 rows → `NOT_OPEN`), outcome drawn from `random` inside the tx,

@@ -185,13 +185,71 @@ class DailyRewardServiceTest {
     }
 
     @Test
-    void ledgerRejectionLeavesStreakUntouched() throws Exception {
-        kit.fund(player, kit.config.get().accounts().maxBalance());
+    void maxBalanceRejectionPreservesStreak() throws Exception {
+        long max = kit.config.get().accounts().maxBalance();
+        kit.fund(player, max);
         DailyClaim claim = daily.claim(player).join();
         assertEquals(DailyClaim.Status.FAILED, claim.status());
+        assertEquals(1, claim.streak());
         assertEquals(TransactionResult.Status.LIMIT_EXCEEDED, claim.ledger().orElseThrow().status());
-        assertEquals(0, kit.count("SELECT COUNT(*) FROM daily_rewards"));
-        assertEquals(0, daily.status(player).join().streak());
+        assertEquals(1, kit.count("SELECT COUNT(*) FROM daily_rewards"));
+        assertEquals(1, kit.count("SELECT streak FROM daily_rewards WHERE account_id = ?", player));
+        assertEquals(max, kit.balance(player));
+        DailyStatus status = daily.status(player).join();
+        assertEquals(1, status.streak());
+        assertTrue(DailyRewardService.shouldRemind(status, kit.config.get().daily()) == false);
+        DailyClaim again = daily.claim(player).join();
+        assertEquals(DailyClaim.Status.ALREADY_CLAIMED, again.status());
+        assertEquals(max, kit.balance(player));
+    }
+
+    @Test
+    void weeklyGraceDayCoversOneMissedDayAndIsConsumed() throws Exception {
+        for (int day = 1; day <= 7; day++) {
+            DailyClaim claim = daily.claim(player).join();
+            assertEquals(DailyClaim.Status.CLAIMED, claim.status(), "day " + day);
+            kit.clock.advance(Duration.ofDays(1));
+        }
+        DailyStatus afterWeek = daily.status(player).join();
+        assertEquals(7, afterWeek.streak());
+        assertEquals(1, afterWeek.graceDays());
+        kit.clock.advance(Duration.ofDays(1));
+        DailyClaim protectedClaim = daily.claim(player).join();
+        assertEquals(DailyClaim.Status.CLAIMED, protectedClaim.status());
+        assertEquals(8, protectedClaim.streak());
+        assertEquals(0, daily.status(player).join().graceDays());
+        kit.clock.advance(Duration.ofDays(1));
+        kit.clock.advance(Duration.ofDays(1));
+        DailyClaim resetClaim = daily.claim(player).join();
+        assertEquals(DailyClaim.Status.CLAIMED, resetClaim.status());
+        assertEquals(1, resetClaim.streak());
+    }
+
+    @Test
+    void graceDaysDoNotStackPastOne() {
+        for (int day = 1; day <= 14; day++) {
+            DailyClaim claim = daily.claim(player).join();
+            assertEquals(DailyClaim.Status.CLAIMED, claim.status(), "day " + day);
+            assertEquals(day == 7 || day == 14 ? 1 : day > 7 ? 1 : 0, daily.status(player).join().graceDays(),
+                    "day " + day);
+            kit.clock.advance(Duration.ofDays(1));
+        }
+        assertEquals(1, daily.status(player).join().graceDays());
+    }
+
+    @Test
+    void milestoneBonusesEscalateAtDaysSevenFourteenAndTwentyEight() {
+        Map<Integer, Long> expected = Map.of(7, 50_000L, 14, 150_000L, 28, 500_000L);
+        long total = 0;
+        for (int day = 1; day <= 28; day++) {
+            DailyClaim claim = daily.claim(player).join();
+            assertEquals(DailyClaim.Status.CLAIMED, claim.status(), "day " + day);
+            assertEquals(day, claim.streak());
+            assertEquals(expected.getOrDefault(day, 0L), claim.milestoneBonus(), "day " + day);
+            total += claim.reward() + claim.milestoneBonus();
+            kit.clock.advance(Duration.ofDays(1));
+        }
+        assertEquals(total, kit.balance(player));
     }
 
     @Test
@@ -223,6 +281,14 @@ class DailyRewardServiceTest {
         assertEquals(3, DailyRewardService.nextStreak(new DailyStatus(3, 3, Optional.of(today), today), reset));
         assertEquals(1, DailyRewardService.nextStreak(new DailyStatus(3, 5, Optional.of(today.minusDays(2)), today), reset));
         assertEquals(4, DailyRewardService.nextStreak(new DailyStatus(3, 5, Optional.of(today.minusDays(2)), today), keep));
+        DailyStatus oneMissedWithGrace = new DailyStatus(6, 6, Optional.of(today.minusDays(2)), today, 1);
+        assertEquals(7, DailyRewardService.nextStreak(oneMissedWithGrace, reset));
+        assertTrue(DailyRewardService.usesGrace(oneMissedWithGrace, reset));
+        assertEquals(1, DailyRewardService.graceAfterClaim(oneMissedWithGrace, reset, 7));
+        DailyStatus oneMissedNoGrace = new DailyStatus(6, 6, Optional.of(today.minusDays(2)), today, 0);
+        assertEquals(1, DailyRewardService.nextStreak(oneMissedNoGrace, reset));
+        assertEquals(7, DailyRewardService.nextStreak(oneMissedWithGrace, keep));
+        assertFalse(DailyRewardService.usesGrace(oneMissedWithGrace, keep));
         assertThrows(IllegalArgumentException.class, () -> DailyRewardService.rewardFor(0, reset));
     }
 
