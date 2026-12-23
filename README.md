@@ -18,7 +18,15 @@
 SimpleEconomy gives your server money, player shops, daily rewards and coinflip. Players do everything from chest
 menus.
 
-**Minecraft 1.21 to 1.21.11** · **NeoForge and Fabric** · **Java 21** · Server-side, no client install needed
+## Compatibility
+
+| | |
+|---|---|
+| **Side** | Dedicated server only. Players join with a normal client and install nothing. |
+| **Minecraft** | 1.21 to 1.21.11, with a separate JAR for each version |
+| **Loader** | NeoForge, or Fabric with [Fabric API](https://modrinth.com/mod/fabric-api) |
+| **Java** | 21 |
+| **Singleplayer and LAN** | Not supported, the mod does nothing there |
 
 ## Features
 
@@ -41,48 +49,209 @@ menus.
 
 ![Shop list with a shop tooltip showing its owner and listing count](docs/screenshots/economy-shops.png)
 
-## Commands
-
-| Command | What it does |
-|---|---|
-| `/menu`, `/economy` | Open the main menu |
-| `/bal [player]` | Show a balance |
-| `/pay <player> <amount>` | Send money |
-| `/baltop` | Richest players |
-| `/transactions [page]` | Your history |
-| `/shops` | Browse the marketplace |
-| `/shop [player]` | Manage your shop, or visit someone else's |
-| `/inbox` | Claim bought or returned items |
-| `/daily` | Claim your daily reward |
-| `/coinflip` | Open the coinflip lobby |
-| `/coinflip <amount> [heads\|tails] [player]` | Start a challenge |
-| `/eco add\|remove\|set <player> <amount>` | **Admin:** change a balance |
-| `/eco import-legacy [--dry-run]` | **Admin:** import data from 1.x |
-| `/simpleeconomy reload` | **Admin:** reload the config |
-
-Admin shops are managed from a button inside `/shops`. Admin commands need operator level 2. On NeoForge, LuckPerms and
-similar mods can control the `simpleeconomy.*` permission nodes. Fabric has none.
-
 ## Installation
 
-1. Put the JAR for your loader and Minecraft version in `mods/`. Fabric also needs [Fabric API](https://modrinth.com/mod/fabric-api).
-2. Start the server once to create `config/simpleeconomy/config.json`.
-3. Set `currency.decimals` now. It cannot be changed after the first start.
-4. Apply other changes with `/simpleeconomy reload`. Changes to `storage` need a restart.
+1. Download the JAR for your loader and Minecraft version from
+   [Modrinth](https://modrinth.com/mod/simple-economies/versions) and put it in the server's `mods/` folder. On Fabric,
+   add [Fabric API](https://modrinth.com/mod/fabric-api) too.
+2. Start the server once. This creates `config/simpleeconomy/config.json` with working defaults.
+3. Edit that file if you want other prices or names, then run `/simpleeconomy reload`. Players can open `/menu` right away.
 
-The currency and account settings look like this:
+> **Important:** `currency.decimals` is locked in when the economy starts for the first time. If you want something other
+> than 2, create the config file from the [example below](#configuration) **before** step 2.
 
-```json
-{
-  "currency": { "singular": "coin", "plural": "coins", "symbol": "", "symbolFirst": true, "decimals": 2 },
-  "accounts": { "startingBalance": "100.00", "maxBalance": "1000000000.00" }
-}
-```
-
-SimpleEconomy is for dedicated servers. It does nothing in singleplayer or on LAN worlds.
+### Backups
 
 Data lives in `<world>/data/simpleeconomy/`. To back it up or restore it, stop the server and copy the **whole world
 folder**. Restoring the data folder alone can lose or duplicate items.
+
+## Commands and permissions
+
+| Command | What it does | Permission node | Default |
+|---|---|---|---|
+| `/menu`, `/economy` | Open the main menu | `simpleeconomy.use` | Everyone |
+| `/bal` | Show your balance | `simpleeconomy.use` | Everyone |
+| `/bal <player>` | Show someone else's balance | `simpleeconomy.use` and `simpleeconomy.balance.others` | Everyone |
+| `/baltop` | Richest players | `simpleeconomy.use` | Everyone |
+| `/transactions [page]` | Your history | `simpleeconomy.use` | Everyone |
+| `/inbox` | Claim bought or returned items | `simpleeconomy.use` | Everyone |
+| `/pay <player> <amount>` | Send money | `simpleeconomy.pay` | Everyone |
+| `/shops` | Browse the marketplace | `simpleeconomy.shop` | Everyone |
+| `/shop [player]` | Manage your shop, or visit someone else's | `simpleeconomy.shop` | Everyone |
+| `/daily` | Claim your daily reward | `simpleeconomy.daily` | Everyone |
+| `/coinflip` | Open the coinflip lobby | `simpleeconomy.coinflip` | Everyone |
+| `/coinflip <amount> [heads\|tails] [player]` | Start a challenge, on heads if you don't pick a side | `simpleeconomy.coinflip` | Everyone |
+| `/coinflip accept\|cancel <id>` | Accept a challenge, or cancel your own | `simpleeconomy.coinflip` | Everyone |
+| Admin shops button in `/shops` | Manage server-owned shops | `simpleeconomy.admin.shop` | Operator level 2 |
+| `/eco add\|remove\|set <player> <amount>` | Change a balance | `simpleeconomy.admin` | Operator level 2 |
+| `/eco import-legacy [--dry-run]` | Import data from 1.x | `simpleeconomy.admin.import` | Operator level 2 |
+| `/simpleeconomy reload` | Reload the config | `simpleeconomy.admin.reload` | Operator level 2 |
+
+On **NeoForge**, LuckPerms and similar mods can change who has each node. **Fabric** has no permission nodes: the defaults
+in the table always apply.
+
+## Configuration
+
+This is the complete default `config/simpleeconomy/config.json`. You can copy it as is.
+
+```json
+{
+  "configVersion": 2,
+  "currency": {
+    "singular": "coin",
+    "plural": "coins",
+    "symbol": "",
+    "symbolFirst": true,
+    "decimals": 2,
+    "grouping": true,
+    "hideZeroFraction": true
+  },
+  "accounts": {
+    "startingBalance": "100",
+    "maxBalance": "1000000000",
+    "minPayAmount": "0.01",
+    "baltopSize": 10,
+    "historyPageSize": 10
+  },
+  "market": {
+    "salesTaxBps": 500,
+    "baseSlots": 9,
+    "maxExtraSlots": 18,
+    "extraSlotPrice": "1000",
+    "featuredPrice": "500",
+    "featuredDurationSeconds": 86400,
+    "maxFeaturedListings": 7,
+    "maxUnitPrice": "1000000",
+    "maxListingStock": 100000,
+    "maxShopNameLength": 32,
+    "buyOrdersEnabled": true,
+    "maxOpenBuyOrders": 5
+  },
+  "daily": {
+    "zone": "UTC",
+    "cycleRewards": ["100", "150", "200", "250", "300", "350", "400"],
+    "milestoneBonuses": { "7": "500", "14": "1500", "28": "5000" },
+    "resetOnMissedDay": true,
+    "remindOnJoin": true
+  },
+  "coinflip": {
+    "enabled": true,
+    "minStake": "10",
+    "maxStake": "100000",
+    "houseFeeBps": 0,
+    "challengeTimeoutSeconds": 120,
+    "maxOpenChallengesPerPlayer": 3,
+    "animationTicks": 60
+  },
+  "interest": {
+    "enabled": true,
+    "rateBps": 100,
+    "maxPayout": "250",
+    "minimumBalance": "0"
+  },
+  "storage": {
+    "writerQueueCapacity": 1024,
+    "readerQueueCapacity": 256,
+    "busyTimeoutMillis": 5000,
+    "slowOperationWarnMillis": 250,
+    "shutdownTimeoutSeconds": 15,
+    "backupsToKeep": 5
+  }
+}
+```
+
+How to edit it:
+
+- **Money goes in quotes**, with a dot for decimals and no currency symbol: `"250"` or `"12.50"`. Other numbers have no quotes.
+- **`Bps` settings are percentages times 100:** `100` is 1%, `500` is 5%, `10000` is 100%.
+- **Keep every key and add no comments.** Missing keys, unknown keys and comments are errors.
+- **Made a mistake?** `/simpleeconomy reload` tells you what is wrong and keeps the old settings. At server start, a broken
+  config keeps the economy off until you fix it and restart. The reason is in the server log.
+
+`configVersion` is the file format. Leave it at `2`.
+
+**`currency`**: how money looks
+
+| Key | Meaning |
+|---|---|
+| `singular`, `plural` | Currency name for one and for more, up to 32 characters each |
+| `symbol` | Shown instead of the name, for example `"$"`. Leave empty to use the name. Up to 8 characters |
+| `symbolFirst` | `true` shows `$100`, `false` shows `100 $` |
+| `decimals` | Digits after the dot, 0 to 6. **Fixed after the first start.** With `0`, also set `minPayAmount` to `"1"` |
+| `grouping` | `true` shows `1,000,000` instead of `1000000` |
+| `hideZeroFraction` | `true` shows `100` instead of `100.00` |
+
+**`accounts`**: balances and payments
+
+| Key | Meaning |
+|---|---|
+| `startingBalance` | Money a new player gets |
+| `maxBalance` | The most money one player can hold |
+| `minPayAmount` | Smallest amount for `/pay` |
+| `baltopSize` | Players shown in `/baltop`, 1 to 100 |
+| `historyPageSize` | Entries per `/transactions` page, 1 to 100 |
+
+**`market`**: player shops, marketplace and buy orders
+
+| Key | Meaning |
+|---|---|
+| `salesTaxBps` | Tax taken from what the seller earns. `0` turns it off. Admin shops are not taxed |
+| `baseSlots` | Free listing slots per shop |
+| `maxExtraSlots` | Extra slots a player can buy |
+| `extraSlotPrice` | Price of each extra slot |
+| `featuredPrice` | Price to feature a listing in the marketplace |
+| `featuredDurationSeconds` | How long it stays featured. `86400` is one day |
+| `maxFeaturedListings` | Featured listings at the same time, for the whole server |
+| `maxUnitPrice` | Highest price for one item |
+| `maxListingStock` | Most items in one listing or buy order |
+| `maxShopNameLength` | Longest shop name, up to 64 |
+| `buyOrdersEnabled` | Lets players create new buy orders |
+| `maxOpenBuyOrders` | Open buy orders per player |
+
+**`daily`**: daily rewards
+
+| Key | Meaning |
+|---|---|
+| `zone` | Time zone that decides when a new day starts, for example `"Europe/London"` |
+| `cycleRewards` | Reward for each day of the cycle, then it starts over. Must have 7, 14 or 30 amounts |
+| `milestoneBonuses` | Extra money on a streak day, written as `"day": "amount"`. Use `{}` for none |
+| `resetOnMissedDay` | `true` restarts the streak after a missed day, unless a grace day covers it |
+| `remindOnJoin` | Sends a clickable reminder to players who have not claimed yet |
+
+Every 7th streak day earns a grace day that covers one missed day. A player can hold one at a time.
+
+**`coinflip`**
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Turns coinflip on or off |
+| `minStake`, `maxStake` | Lowest and highest bet |
+| `houseFeeBps` | Cut taken from the pot before the winner is paid |
+| `challengeTimeoutSeconds` | An unanswered challenge expires and is refunded after this time |
+| `maxOpenChallengesPerPlayer` | Open challenges per player |
+| `animationTicks` | Length of the flip animation. `20` is one second |
+
+**`interest`**: weekly interest on savings
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Turns interest on or off |
+| `rateBps` | Interest per week. `100` is 1% |
+| `maxPayout` | The most one player can get per week |
+| `minimumBalance` | Players whose balance dropped below this during the week get nothing |
+
+Interest is paid after each week ends (Monday 00:00 UTC), based on the player's lowest balance that week. Only players
+with a payment, trade, coinflip or other real transaction that week get it. Daily rewards and admin changes don't count.
+
+**`storage`**: database. The defaults suit almost every server, and changes need a restart.
+
+| Key | Meaning |
+|---|---|
+| `writerQueueCapacity`, `readerQueueCapacity` | How many database writes and reads can wait in line, at least 16 |
+| `busyTimeoutMillis` | How long to wait for a locked database |
+| `slowOperationWarnMillis` | Logs a warning when a database action takes longer than this |
+| `shutdownTimeoutSeconds` | How long the server waits for unsaved changes when it stops |
+| `backupsToKeep` | Automatic database backups to keep. They are made only when a mod update changes the database format |
 
 ## Optional Integrations
 
