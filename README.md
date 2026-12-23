@@ -19,6 +19,14 @@
 SimpleEconomy gives your server money, player shops, daily rewards and coinflip. Players do everything from chest
 menus.
 
+## Screenshots
+
+| Main menu | Marketplace |
+|:-:|:-:|
+| ![Main menu with the balance tooltip on the player head](docs/screenshots/economy-menu.png) | ![Marketplace with a price, stock and shop tooltip](docs/screenshots/economy-marketplace.png) |
+| **Shop list** | **Daily rewards** |
+| ![Shop list with a tooltip showing the owner and listing count](docs/screenshots/economy-shops.png) | ![Daily rewards calendar with a milestone bonus on day 7](docs/screenshots/economy-daily.png) |
+
 ## Compatibility
 
 | | |
@@ -39,16 +47,6 @@ menus.
 - **Daily rewards:** a 7, 14 or 30 day cycle with streak bonuses, escalating milestone bonuses on days 7, 14 and 28, a weekly grace day that protects one missed day, and a clickable reminder when you join.
 - **Coinflip:** challenge everyone or one player.
 - **Weekly interest** on savings, with a rate and a payout cap you set.
-
-## Screenshots
-
-| Main menu | Balance |
-|:-:|:-:|
-| ![SimpleEconomy main menu](docs/screenshots/economy-menu.png) | ![Balance tooltip on the player head](docs/screenshots/economy-balance.png) |
-
-![Marketplace with a price, stock and shop tooltip](docs/screenshots/economy-marketplace.png)
-
-![Shop list with a shop tooltip showing its owner and listing count](docs/screenshots/economy-shops.png)
 
 ## Quick start
 
