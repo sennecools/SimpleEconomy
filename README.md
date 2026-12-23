@@ -5,12 +5,13 @@
 
 **Economy, player shops and daily rewards for NeoForge and Fabric servers.**
 
+[![CI](https://github.com/sennecools/SimpleEconomy/actions/workflows/ci.yml/badge.svg)](https://github.com/sennecools/SimpleEconomy/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sennecools/SimpleEconomy?label=version&color=blue)](https://github.com/sennecools/SimpleEconomy/releases)
 [![Modrinth downloads](https://img.shields.io/modrinth/dt/simple-economies?logo=modrinth&label=downloads&color=00AF5C)](https://modrinth.com/mod/simple-economies)
 [![Minecraft versions](https://img.shields.io/badge/minecraft-1.21%20--%201.21.11-62B47A)](https://modrinth.com/mod/simple-economies/versions)
 [![Loaders](https://img.shields.io/badge/loader-NeoForge%20%7C%20Fabric-F16436)](https://modrinth.com/mod/simple-economies/versions)
 ![Side](https://img.shields.io/badge/side-server--side-4FACFE)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
-[![Build](https://github.com/sennecools/SimpleEconomy/actions/workflows/build.yml/badge.svg)](https://github.com/sennecools/SimpleEconomy/actions/workflows/build.yml)
 
 </div>
 
@@ -24,7 +25,7 @@ menus.
 |---|---|
 | **Side** | Dedicated server only. Players join with a normal client and install nothing. |
 | **Minecraft** | 1.21 to 1.21.11, with a separate JAR for each version |
-| **Loader** | NeoForge, or Fabric with [Fabric API](https://modrinth.com/mod/fabric-api) |
+| **Loader** | NeoForge, or Fabric Loader 0.16.9 or newer with [Fabric API](https://modrinth.com/mod/fabric-api) |
 | **Java** | 21 |
 | **Singleplayer and LAN** | Not supported, the mod does nothing there |
 
@@ -49,7 +50,7 @@ menus.
 
 ![Shop list with a shop tooltip showing its owner and listing count](docs/screenshots/economy-shops.png)
 
-## Installation
+## Quick start
 
 1. Download the JAR for your loader and Minecraft version from
    [Modrinth](https://modrinth.com/mod/simple-economies/versions) and put it in the server's `mods/` folder. On Fabric,
@@ -157,6 +158,20 @@ This is the complete default `config/simpleeconomy/config.json`. You can copy it
     "shutdownTimeoutSeconds": 15,
     "backupsToKeep": 5
   }
+}
+```
+
+For a dollar-style currency, change only the `currency` block. Amounts then look like `$1,250.50`:
+
+```json
+"currency": {
+  "singular": "dollar",
+  "plural": "dollars",
+  "symbol": "$",
+  "symbolFirst": true,
+  "decimals": 2,
+  "grouping": true,
+  "hideZeroFraction": true
 }
 ```
 
@@ -295,10 +310,22 @@ Part of a small set of server-side mods that work alone and pick each other up w
 
 <!-- modrinth-end -->
 
-## Building
+## Building from source
 
-With Java 21, run `./gradlew :1.21.1-neoforge:build` (or any `<version>-<loader>` target). JARs end up in
-`versions/<target>/build/libs/`.
+You need Git and Java 21. The Gradle wrapper downloads everything else.
+
+```sh
+git clone https://github.com/sennecools/SimpleEconomy.git
+cd SimpleEconomy
+./gradlew :1.21.1-neoforge:build
+```
+
+This builds and tests one target. Targets are named `<minecraft version>-<loader>`, from `1.21-fabric` to
+`1.21.11-neoforge`. The JAR ends up in `versions/<target>/build/libs/` as
+`simpleeconomy-<loader>-<minecraft version>-<mod version>.jar`. The `-sources.jar` next to it is not for servers.
+
+[CI](https://github.com/sennecools/SimpleEconomy/actions/workflows/ci.yml) builds and tests all 24 targets on every push
+to `master` and every pull request, and keeps the JARs as a download on each run.
 
 ## License
 
