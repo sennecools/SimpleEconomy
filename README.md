@@ -261,6 +261,12 @@ with a payment, trade, coinflip or other real transaction that week get it. Dail
 - **Quest rewards:** run `/eco add Steve 100` from the console or a command block. Selectors like `@p` do not work.
 - **Developers:** the [API contract](https://github.com/sennecools/SimpleEconomy/blob/master/docs/contracts.md) describes what other mods can call.
 
+## Upgrading from 2.0.0
+
+Stop the server, back up the whole world folder, replace the JAR and start again. The database is updated on the first
+start and 2.0.0 cannot open it afterwards. Your config keeps working. The
+[changelog](https://github.com/sennecools/SimpleEconomy/blob/master/CHANGELOG.md) lists what changed.
+
 ## Upgrading from 1.x
 
 Version 2 is a rewrite. Do this before players join:

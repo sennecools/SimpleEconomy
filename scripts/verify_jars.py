@@ -32,6 +32,8 @@ def check_contents(errors, jar):
     names = jar.namelist()
     if not any(name.startswith("com/simpleeconomy/") and name.endswith(".class") for name in names):
         errors.append("no com/simpleeconomy classes")
+    if "LICENSE" not in names or jar.read("LICENSE") != (ROOT / "LICENSE").read_bytes():
+        errors.append("LICENSE is missing or differs from the repository")
     for prefix, problem in (("org/slf4j/", "bundles slf4j classes"),
                             ("org/sqlite/", "shades sqlite instead of embedding it"),
                             ("org/spongepowered/", "bundles mixin classes")):
