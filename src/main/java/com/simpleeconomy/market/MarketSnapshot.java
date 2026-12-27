@@ -132,8 +132,8 @@ final class MarketSnapshot implements MarketView {
         Comparator<ListingRecord> primary = switch (sort) {
             case NEWEST -> Comparator.<ListingRecord, Boolean>comparing(listing -> !featured(listing, now))
                     .thenComparing(NEWEST);
-            case PRICE_LOW -> Comparator.comparingLong(ListingRecord::unitPrice);
-            case PRICE_HIGH -> Comparator.comparingLong(ListingRecord::unitPrice).reversed();
+            case PRICE_LOW -> Comparator.comparingLong(ListingRecord::price);
+            case PRICE_HIGH -> Comparator.comparingLong(ListingRecord::price).reversed();
             case NAME -> Comparator.comparing(ListingRecord::displayName, String.CASE_INSENSITIVE_ORDER);
             case BEST_SELLING -> Comparator.comparingLong(ListingRecord::totalSold).reversed();
         };

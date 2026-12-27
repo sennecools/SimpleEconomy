@@ -35,10 +35,4 @@ public record ListingRecord(UUID listingId, UUID shopId, ItemKey item, String di
     public boolean soldOut() {
         return stock.isPresent() && stock.getAsLong() < bundleSize;
     }
-
-    /** @deprecated use {@link #price()}, which covers {@link #bundleSize()} items. */
-    @Deprecated
-    public long unitPrice() {
-        return price;
-    }
 }

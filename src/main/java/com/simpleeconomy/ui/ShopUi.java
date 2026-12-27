@@ -169,10 +169,6 @@ final class ShopUi {
         return listing.featuredUntil().isPresent() && listing.featuredUntil().getAsLong() > runtime.clock().millis();
     }
 
-    static String stock(ListingRecord listing) {
-        return listing.stock().isPresent() ? Long.toString(listing.stock().getAsLong()) : "Unlimited";
-    }
-
     static String date(long epochMillis) {
         return DATE.format(Instant.ofEpochMilli(epochMillis));
     }
