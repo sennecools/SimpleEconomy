@@ -1,5 +1,6 @@
 package com.simpleeconomy.ui;
 
+import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
@@ -11,16 +12,17 @@ import java.util.List;
 final class DisplaySlot extends Slot {
     private ItemStack icon = ItemStack.EMPTY;
 
-    private DisplaySlot(Slot replaced) {
-        super(replaced.container, replaced.getContainerSlot(), replaced.x, replaced.y);
+    private DisplaySlot(Container container, Slot replaced) {
+        super(container, replaced.getContainerSlot(), replaced.x, replaced.y);
         index = replaced.index;
     }
 
-    /** Swaps the first slots of a menu for display slots and returns those. */
+    /** Swaps the first slots of a menu for display slots with an empty container and returns those. */
     static List<DisplaySlot> replace(List<Slot> slots, int count) {
+        Container container = new EmptyContainer(count);
         List<DisplaySlot> display = new ArrayList<>(count);
         for (int position = 0; position < count; position++) {
-            DisplaySlot slot = new DisplaySlot(slots.get(position));
+            DisplaySlot slot = new DisplaySlot(container, slots.get(position));
             slots.set(position, slot);
             display.add(slot);
         }

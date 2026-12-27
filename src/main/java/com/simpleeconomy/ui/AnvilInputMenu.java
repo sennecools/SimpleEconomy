@@ -9,7 +9,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.TickTask;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.StringUtil;
-import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AnvilMenu;
@@ -45,6 +44,7 @@ public final class AnvilInputMenu {
         private final Function<String, Optional<Component>> validator;
         private final Consumer<String> onSubmit;
         private final Runnable onCancel;
+        private final List<DisplaySlot> display;
         private String text;
         private boolean done;
 
@@ -56,14 +56,15 @@ public final class AnvilInputMenu {
             this.onSubmit = onSubmit;
             this.onCancel = onCancel;
             this.text = initial;
-            getSlot(INPUT_SLOT).set(input());
+            this.display = DisplaySlot.replace(slots, RESULT_SLOT + 1);
+            showInput();
         }
 
-        // Replaces vanilla's createResult trigger: NeoForge makes that method final on 1.21.11.
-        @Override
-        public void slotsChanged(Container container) {
+        private void showInput() {
+            ItemStack stack = new ItemStack(Items.PAPER);
+            stack.set(DataComponents.CUSTOM_NAME, Component.literal(text));
+            display.get(INPUT_SLOT).show(stack);
             refreshResult();
-            broadcastChanges();
         }
 
         private void refreshResult() {
@@ -71,7 +72,7 @@ public final class AnvilInputMenu {
                     .map(error -> Icons.button(Items.BARRIER, error, List.of()))
                     .orElseGet(() -> Icons.button(Items.PAPER, Component.literal(text),
                             List.of(Component.literal("Click to confirm").withStyle(ChatFormatting.GREEN))));
-            resultSlots.setItem(0, result);
+            display.get(RESULT_SLOT).show(result);
         }
 
         @Override
@@ -85,7 +86,7 @@ public final class AnvilInputMenu {
             refreshResult();
             // The client predicts its own result and cost, so both are resent even when unchanged here.
             owner.connection.send(new ClientboundContainerSetSlotPacket(
-                    containerId, incrementStateId(), RESULT_SLOT, getSlot(RESULT_SLOT).getItem().copy()));
+                    containerId, incrementStateId(), RESULT_SLOT, getSlot(RESULT_SLOT).getItem()));
             owner.connection.send(new ClientboundContainerSetDataPacket(containerId, 0, 0));
             return changed;
         }
@@ -96,7 +97,7 @@ public final class AnvilInputMenu {
                 ServerMenu.resendOffhand(owner);
             }
             // Resending the input with the typed name keeps the client's text box from resetting.
-            getSlot(INPUT_SLOT).set(input());
+            showInput();
             // A click predicted against a stale cost may have taken levels on the client only.
             owner.setExperienceLevels(owner.experienceLevel);
             sendAllDataToRemote();
@@ -159,12 +160,6 @@ public final class AnvilInputMenu {
             *///?} else {
             server.tell(cancel);
             //?}
-        }
-
-        private ItemStack input() {
-            ItemStack stack = new ItemStack(Items.PAPER);
-            stack.set(DataComponents.CUSTOM_NAME, Component.literal(text));
-            return stack;
         }
     }
 }
