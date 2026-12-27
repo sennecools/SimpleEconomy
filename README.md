@@ -76,8 +76,9 @@ folder**. Restoring the data folder alone can lose or duplicate items.
 For example, 16 items per purchase, a price of 20 coins and 64 items in stock means buyers pay 20 coins for 16 items, and
 you have 4 purchases to sell. To change the price or the amount later, click the listing in `/shop`.
 
-**Buying:** open `/shops` and click a listing. It shows the price, the items per purchase and the stock. Every buy button
-shows how many items you get and the total. Items that don't fit in your inventory wait in `/inbox`.
+**Buying** starts in `/shops`. Click a listing to see the price, items per purchase and stock. Choose a preset or
+enter a custom amount, then check the item count and total before you pay. Items that don't fit in your inventory
+wait in `/inbox`.
 
 Good to know:
 
