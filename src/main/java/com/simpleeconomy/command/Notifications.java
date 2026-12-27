@@ -21,11 +21,13 @@ final class Notifications {
     private final MinecraftServer server;
     private final Executor mainThread;
     private final EconomyService economy;
+    private final SaleNotices saleNotices;
 
-    Notifications(MinecraftServer server, Executor mainThread, EconomyService economy) {
+    Notifications(MinecraftServer server, Executor mainThread, EconomyService economy, SaleNotices saleNotices) {
         this.server = server;
         this.mainThread = mainThread;
         this.economy = economy;
+        this.saleNotices = saleNotices;
     }
 
     void coinflip(CoinflipEvent event) {
@@ -46,8 +48,7 @@ final class Notifications {
     void market(MarketEvent event) {
         onServerThread(() -> {
             switch (event) {
-                case MarketEvent.Sale sale -> online(sale.seller(), player -> Feedback.success(player, Component.literal(
-                        "Sold " + sale.quantity() + "x " + sale.displayName() + " for +" + economy.format(sale.netIncome()))));
+                case MarketEvent.Sale sale -> saleNotices.sold(sale.seller());
                 case MarketEvent.BuyOrderFilled filled -> online(filled.buyer(), player -> Feedback.success(player,
                         Component.literal("Your buy order received " + filled.quantity() + "x " + filled.displayName()
                                 + ". Collect it in /inbox.")));

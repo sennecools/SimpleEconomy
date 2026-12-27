@@ -1,0 +1,201 @@
+package com.simpleeconomy.command;
+
+import com.simpleeconomy.SimpleEconomy;
+import com.simpleeconomy.market.MarketResult;
+import com.simpleeconomy.market.MarketService;
+import com.simpleeconomy.market.MarketService.SaleNotice;
+import com.simpleeconomy.market.MarketStatus;
+import com.simpleeconomy.ui.Feedback;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.LongFunction;
+import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
+
+/** Tells sellers about their sales: at once but not in a flood, and in one message after a join; main thread only. */
+final class SaleNotices {
+
+    static final int JOIN_DELAY_TICKS = 40;
+    static final int PAUSE_TICKS = 100;
+    static final int MAX_LINES = 3;
+
+    /** The sellers on the server and their stored notices. */
+    interface Host {
+        boolean online(UUID seller);
+
+        void tell(UUID seller, String message);
+
+        CompletableFuture<MarketResult<List<SaleNotice>>> claim(UUID seller);
+
+        CompletableFuture<MarketResult<Boolean>> restore(UUID seller, List<SaleNotice> notices);
+    }
+
+    private static final class Seller {
+        private boolean due;
+        private boolean joined;
+        private boolean claiming;
+        private int notBefore;
+    }
+
+    private final Host host;
+    private final Executor nextTick;
+    private final LongFunction<String> money;
+    private final Map<UUID, Seller> sellers = new HashMap<>();
+    private int now;
+    private boolean stopping;
+
+    SaleNotices(Host host, Executor nextTick, LongFunction<String> money) {
+        this.host = Objects.requireNonNull(host, "host");
+        this.nextTick = Objects.requireNonNull(nextTick, "nextTick");
+        this.money = Objects.requireNonNull(money, "money");
+    }
+
+    static SaleNotices forServer(MinecraftServer server, Executor nextTick, LongFunction<String> money,
+            Supplier<MarketService> market) {
+        return new SaleNotices(new Host() {
+            @Override
+            public boolean online(UUID seller) {
+                ServerPlayer player = server.getPlayerList().getPlayer(seller);
+                return player != null && !player.hasDisconnected();
+            }
+
+            @Override
+            public void tell(UUID seller, String message) {
+                Feedback.success(server.getPlayerList().getPlayer(seller), Component.literal(message));
+            }
+
+            @Override
+            public CompletableFuture<MarketResult<List<SaleNotice>>> claim(UUID seller) {
+                return market.get().claimSaleNotices(seller);
+            }
+
+            @Override
+            public CompletableFuture<MarketResult<Boolean>> restore(UUID seller, List<SaleNotice> notices) {
+                return market.get().restoreSaleNotices(seller, notices);
+            }
+        }, nextTick, money);
+    }
+
+    void joined(UUID id) {
+        Seller seller = sellers.computeIfAbsent(id, key -> new Seller());
+        seller.due = true;
+        seller.joined = true;
+        seller.notBefore = now + JOIN_DELAY_TICKS;
+    }
+
+    void sold(UUID id) {
+        sellers.computeIfAbsent(id, key -> new Seller()).due = true;
+    }
+
+    void tick() {
+        now++;
+        for (Iterator<Map.Entry<UUID, Seller>> entries = sellers.entrySet().iterator(); entries.hasNext();) {
+            Map.Entry<UUID, Seller> entry = entries.next();
+            Seller seller = entry.getValue();
+            if (seller.claiming || now < seller.notBefore) {
+                continue;
+            }
+            if (seller.due && host.online(entry.getKey())) {
+                claim(entry.getKey(), seller);
+            } else {
+                entries.remove();
+            }
+        }
+    }
+
+    /** From now on a claimed list goes back to storage, because nobody would read the message any more. */
+    void stop() {
+        stopping = true;
+    }
+
+    private void claim(UUID id, Seller seller) {
+        boolean afterJoin = seller.joined;
+        seller.due = false;
+        seller.joined = false;
+        seller.claiming = true;
+        host.claim(id).whenCompleteAsync((result, failure) -> {
+            if (failure == null && result.status() == MarketStatus.SUCCESS) {
+                claimed(id, seller, afterJoin, result.value().orElseThrow());
+                return;
+            }
+            seller.claiming = false;
+            if (failure == null && result.status() == MarketStatus.BUSY) {
+                seller.due = true;
+                seller.joined |= afterJoin;
+                seller.notBefore = Math.max(seller.notBefore, now + PAUSE_TICKS);
+            } else {
+                SimpleEconomy.LOGGER.warn("Could not read the sale notices of {} ({}); they stay stored", id,
+                        failure == null ? result.status() : MarketStatus.FAILED, failure);
+            }
+        }, nextTick);
+    }
+
+    private void claimed(UUID id, Seller seller, boolean afterJoin, List<SaleNotice> notices) {
+        if (notices.isEmpty()) {
+            seller.claiming = false;
+        } else if (stopping || seller.joined || !host.online(id)) {
+            restore(id, seller, notices);
+        } else {
+            seller.claiming = false;
+            seller.notBefore = now + PAUSE_TICKS;
+            host.tell(id, afterJoin ? summary(notices, money) : news(notices, money));
+        }
+    }
+
+    private void restore(UUID id, Seller seller, List<SaleNotice> notices) {
+        host.restore(id, notices).whenCompleteAsync((result, failure) -> {
+            if (failure == null && result.status() == MarketStatus.BUSY) {
+                restore(id, seller, notices);
+                return;
+            }
+            seller.claiming = false;
+            if (failure != null || result.status() != MarketStatus.SUCCESS) {
+                SimpleEconomy.LOGGER.error("Could not store {} sale notices of {} again ({}); the seller will not see them",
+                        notices.size(), id, failure == null ? result.status() : MarketStatus.FAILED, failure);
+            }
+        }, nextTick);
+    }
+
+    static String news(List<SaleNotice> notices, LongFunction<String> money) {
+        int shown = Math.min(MAX_LINES, notices.size());
+        List<String> lines = new ArrayList<>();
+        for (SaleNotice notice : notices.subList(0, shown)) {
+            lines.add(notice.buyerName().orElse("Someone") + " bought " + notice.items() + "x " + notice.displayName()
+                    + " from your shop: +" + money.apply(notice.income()));
+        }
+        List<SaleNotice> rest = notices.subList(shown, notices.size());
+        if (!rest.isEmpty()) {
+            lines.add("and " + count(sum(rest, SaleNotice::sales), "more sale") + ": +"
+                    + money.apply(sum(rest, SaleNotice::income)));
+        }
+        return String.join("\n", lines);
+    }
+
+    static String summary(List<SaleNotice> notices, LongFunction<String> money) {
+        return "While you were away: " + count(sum(notices, SaleNotice::sales), "sale") + ", "
+                + count(sum(notices, SaleNotice::items), "item") + ", +" + money.apply(sum(notices, SaleNotice::income));
+    }
+
+    private static long sum(List<SaleNotice> notices, ToLongFunction<SaleNotice> value) {
+        long sum = 0;
+        for (SaleNotice notice : notices) {
+            sum += Math.min(value.applyAsLong(notice), Long.MAX_VALUE - sum);
+        }
+        return sum;
+    }
+
+    private static String count(long amount, String noun) {
+        return amount + " " + noun + (amount == 1 ? "" : "s");
+    }
+}

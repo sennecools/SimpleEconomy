@@ -43,6 +43,7 @@ public final class EconomyRuntime {
     private final InterestService interest;
     private final LegacySavedDataImporter legacyImporter;
     private final DailyReminders dailyReminders = new DailyReminders();
+    private final SaleNotices saleNotices;
     private boolean stopping;
 
     private EconomyRuntime(MinecraftServer server, MainThreadExecutor mainThread, Clock clock, ConfigService config,
@@ -54,7 +55,8 @@ public final class EconomyRuntime {
         this.db = db;
         economy = new EconomyService(db, config::current, clock);
         economy.start();
-        Notifications notifications = new Notifications(server, mainThread, economy);
+        saleNotices = SaleNotices.forServer(server, mainThread.nextTick(), economy::format, this::market);
+        Notifications notifications = new Notifications(server, mainThread, economy, saleNotices);
         handoffs = new HandoffService(db, mainThread.nextTick(), clock, notifications::inbox);
         market = new MarketService(db, economy, handoffs, config::current, clock, notifications::market);
         market.start();
@@ -106,6 +108,7 @@ public final class EconomyRuntime {
             return;
         }
         stopping = true;
+        saleNotices.stop();
         ApiInstaller.uninstall(economy);
         for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
             if (player.containerMenu instanceof ServerMenu) {
@@ -117,6 +120,8 @@ public final class EconomyRuntime {
 
     void stop() {
         beginStopping();
+        // Callbacks that arrived since then may still have to write.
+        mainThread.beginStopping();
         Duration timeout = Duration.ofSeconds(config.current().storage().shutdownTimeoutSeconds());
         if (!db.shutdown(timeout)) {
             SimpleEconomy.LOGGER.error("Database did not drain within {}; queued operations were abandoned", timeout);
@@ -182,6 +187,10 @@ public final class EconomyRuntime {
 
     DailyReminders dailyReminders() {
         return dailyReminders;
+    }
+
+    SaleNotices saleNotices() {
+        return saleNotices;
     }
 
     public CoinflipService coinflip() {
