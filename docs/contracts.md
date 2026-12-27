@@ -154,7 +154,8 @@ public final class ConfigCodec { static EconomyConfig parse(String json) throws 
 Compact constructors validate and throw `IllegalArgumentException("<json.path>: <problem>")`; collections are copied
 immutable. Rules: all money ≥ 0; `startingBalance ≤ maxBalance`; `minPayAmount ≥ 1`; tax/fee bps 0..10 000;
 `cycleRewards.size() ∈ {7, 14, 30}`; milestone keys ≥ 1; `minStake ≥ 1 ≤ maxStake`; queue capacities ≥ 16;
-page/top sizes 1..100.
+page/top sizes 1..100. `maxUnitPrice` caps the price of one listing purchase, and the per-item price of buy orders and
+buyback; `maxListingStock` counts items and also caps the items of one purchase call.
 
 Defaults: currency `DEFAULT_CURRENCY`; accounts `100`, `1000000000`, `0.01`, 10, 10; market 500 bps, 9 base, 18 extra,
 `1000`, `500`, 86 400 s, 7, `1000000`, 100 000, 32, true, 5; daily `UTC`, `[100,150,200,250,300,350,400]`,
@@ -197,7 +198,7 @@ public record DbMetrics(DbExecutor.State state, int queueDepth, int queueCapacit
 public class StorageException extends Exception
 public final class StorageRejectedException extends RuntimeException { enum Reason { BUSY, UNAVAILABLE } Reason reason(); }
 public record Migration(int version, String name, String sql)
-public final class Migrations { public static final List<Migration> ALL; }   // V1 = §6
+public final class Migrations { public static final List<Migration> ALL; }   // V1 = §6, V2 and V3 = §6.1
 ```
 
 ### 5.2 Behavior
@@ -431,6 +432,35 @@ Invariants checked by `economy.LedgerVerifier` (startup runs 1 and 4; tests run 
 2. Every `ledger_tx` has entries with `SUM(delta) = 0` (zero-entry tx allowed only for `ADMIN_SET` no-op).
 3. Every account `balance` = its latest `balance_after` (0 if none).
 4. ESCROW balance = `SUM(stake)` of `OPEN` coinflips + `SUM(escrow_remaining)` of `OPEN` buy orders.
+
+### 6.1 Later migrations (`Migrations.ALL[1..2]`)
+
+Released migrations never change; a new one is appended. The V1 block above already shows `daily_rewards.grace_days`,
+which V2 adds.
+
+```sql
+-- V2, "daily grace days"
+ALTER TABLE daily_rewards ADD COLUMN grace_days INTEGER NOT NULL DEFAULT 0 CHECK (grace_days >= 0);
+
+-- V3, "listing bundles and sale notices"
+ALTER TABLE listings ADD COLUMN bundle_size INTEGER NOT NULL DEFAULT 1 CHECK (bundle_size >= 1);
+CREATE TABLE sale_notices (
+  seller_id TEXT NOT NULL REFERENCES accounts(account_id),
+  listing_id TEXT NOT NULL REFERENCES listings(listing_id),
+  buyer_id TEXT NOT NULL REFERENCES accounts(account_id),
+  sales INTEGER NOT NULL CHECK (sales > 0),
+  items INTEGER NOT NULL CHECK (items > 0),
+  income INTEGER NOT NULL CHECK (income >= 0),
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (seller_id, listing_id, buyer_id)
+) STRICT, WITHOUT ROWID;
+```
+- `listings.unit_price` keeps its name and is now the **price of one purchase** of `bundle_size` items. Existing and
+  legacy-imported (§9) listings get size 1, so their price does not change. `stock`, `total_sold` and
+  `buyback_unit_price` stay per item, and so does everything in `buy_orders`.
+- A database at version 1 or 2 goes to 3 in one start, after the backup `economy.sqlite.v<1|2>-<timestamp>.bak` (§5.2).
+- Rollback: a jar without V3 refuses the database and the economy stays off. Stop the server, put back a backup that jar
+  can open and remove `-wal`/`-shm`. Every later economy change is lost; there is no downgrade conversion.
 
 ## 7. Accounts and ledger — `com.simpleeconomy.economy` (economy lane)
 
@@ -708,14 +738,17 @@ public final class MarketService {
     public CompletableFuture<MarketResult<ShopRecord>> renameShop(UUID owner, String name);
     public CompletableFuture<MarketResult<ShopRecord>> buyExtraSlot(UUID owner, UUID requestId);
     public CompletableFuture<MarketResult<ListingRecord>> createListing(PlayerInventoryPort seller, ItemKey item,
-            String displayName, MarketCategory category, long quantity, long unitPrice);
+            String displayName, MarketCategory category, long quantity, long price, long bundleSize);
     public CompletableFuture<MarketResult<ListingRecord>> restock(PlayerInventoryPort seller, UUID listingId, long quantity);
-    public CompletableFuture<MarketResult<ListingRecord>> changePrice(UUID actor, UUID listingId, long expectedRevision, long unitPrice);
+    public CompletableFuture<MarketResult<ListingRecord>> changeTerms(UUID actor, UUID listingId, long expectedRevision,
+            long price, long bundleSize);
     public CompletableFuture<MarketResult<ListingRecord>> withdrawStock(UUID actor, UUID listingId, long quantity);   // to inbox
     public CompletableFuture<MarketResult<ListingRecord>> removeListing(UUID actor, UUID listingId, long expectedRevision);
     public CompletableFuture<MarketResult<ListingRecord>> feature(UUID owner, UUID listingId, UUID requestId);
     public CompletableFuture<MarketResult<Purchase>> purchase(UUID buyer, UUID listingId, long expectedRevision,
-            long expectedUnitPrice, long quantity, UUID requestId);
+            long expectedPrice, long expectedBundleSize, long purchases, UUID requestId);
+    public CompletableFuture<MarketResult<List<SaleNotice>>> claimSaleNotices(UUID seller);       // read + delete, one tx
+    public CompletableFuture<MarketResult<Boolean>> restoreSaleNotices(UUID seller, List<SaleNotice> notices);
     public CompletableFuture<MarketResult<Boolean>> setFavorite(UUID player, UUID shopId, boolean favorite);
     public CompletableFuture<MarketResult<BuyOrderRecord>> placeBuyOrder(UUID buyer, ItemKey item, String displayName,
             MarketCategory category, long quantity, long unitPrice);
@@ -725,9 +758,11 @@ public final class MarketService {
     public CompletableFuture<MarketResult<ShopRecord>> createAdminShop(UUID admin, String name);
     public CompletableFuture<MarketResult<ListingRecord>> upsertAdminListing(UUID admin, UUID shopId, Optional<UUID> listingId,
             long expectedRevision, ItemKey item, String displayName, MarketCategory category, OptionalLong stock,
-            long unitPrice, OptionalLong buybackUnitPrice, OptionalLong buybackBudget);   // expectedRevision ignored on create
+            long price, long bundleSize, OptionalLong buybackUnitPrice, OptionalLong buybackBudget);   // expectedRevision ignored on create
     public CompletableFuture<MarketResult<Buyback>> sellToBuyback(PlayerInventoryPort seller, UUID listingId,
             long expectedRevision, long expectedBuybackUnitPrice, long quantity);
+    public record SaleNotice(UUID listingId, String displayName, UUID buyerId, Optional<String> buyerName, long sales,
+            long items, long income, long lastAt)
 }
 public interface MarketView {
     Page<ListingRecord> search(MarketQuery query);
@@ -746,8 +781,11 @@ public record Page<T>(List<T> items, int page, int pageCount)
 public record ShopRecord(UUID shopId, ShopKind kind, Optional<UUID> owner, String name, String description, int extraSlots,
         long createdAt, long updatedAt)
 public record ListingRecord(UUID listingId, UUID shopId, ItemKey item, String displayName, MarketCategory category,
-        long unitPrice, OptionalLong stock, OptionalLong buybackUnitPrice, OptionalLong buybackBudget, ListingState state,
-        long revision, OptionalLong featuredUntil, long totalSold, long createdAt, long updatedAt)
+        long price, long bundleSize, OptionalLong stock, OptionalLong buybackUnitPrice, OptionalLong buybackBudget,
+        ListingState state, long revision, OptionalLong featuredUntil, long totalSold, long createdAt, long updatedAt) {
+    public OptionalLong purchasesLeft();                  // stock / bundleSize; empty = unlimited
+    public boolean soldOut();                             // purchasesLeft == 0
+}
 public record BuyOrderRecord(UUID orderId, UUID buyer, ItemKey item, String displayName, MarketCategory category,
         long unitPrice, long quantityTotal, long quantityFilled, long escrowRemaining, BuyOrderState state, long revision,
         long createdAt, long updatedAt)
@@ -768,14 +806,40 @@ public sealed interface MarketEvent {
 ```
 
 Rules:
-- Listing IDs are stable. `revision` increments on price, buyback, stock-mode, item or state changes, **not** on stock or
-  `total_sold` changes. `purchase`/`fillBuyOrder`/`sellToBuyback` succeed only if revision and price equal the expected
-  values (else `STALE_TERMS`). Stock is decremented with `UPDATE ... SET stock = stock - ? WHERE listing_id = ? AND
-  revision = ? AND unit_price = ? AND state = 'ACTIVE' AND (stock IS NULL OR stock >= ?)`.
-- Purchase, one tx: stock debit, `total_sold += q`, ledger, `addToInbox(buyer, MARKET_PURCHASE, listingId)`. Player shop:
-  buyer −total, seller +(total − tax), SINK +tax, `tax = basisPoints(total, salesTaxBps, FLOOR)`. Admin shop: buyer −total,
-  SINK +total. Key `market:purchase:<requestId>`. Own listing → `INVALID`. The UI then calls `handoffs.claim` for the
-  returned `inboxIds` when the buyer is online.
+- Listing IDs are stable. `revision` increments on price, bundle size, buyback, stock-mode, item or state changes, **not**
+  on stock or `total_sold` changes, except in admin shops, where a sale or buyback that moves limited stock or budget does
+  too. `purchase`/`fillBuyOrder`/`sellToBuyback` succeed only if revision, price and (purchase) bundle size equal the
+  expected values (else `STALE_TERMS`). Stock is decremented with `UPDATE ... SET stock = stock - ? WHERE listing_id = ?
+  AND revision = ? AND unit_price = ? AND bundle_size = ? AND state = 'ACTIVE' AND (stock IS NULL OR stock >= ?)`.
+- Bundles: a listing sells `bundleSize` items for `price`, and `purchases` counts how many times. `items = bundleSize *
+  purchases`, `total = price * purchases`. Money is never calculated from a per-item price, so only the tax is rounded.
+  `stock`, `totalSold`, `Purchase.quantity`, `MarketEvent.Sale.quantity`, inbox, restock and withdraw count **items**.
+- Purchase, one tx: stock debit, `total_sold += items`, ledger, `addToInbox(buyer, MARKET_PURCHASE, listingId)`. Player
+  shop: buyer −total, seller +(total − tax), SINK +tax, `tax = basisPoints(total, salesTaxBps, FLOOR)`, and the sale
+  notice. Admin shop: buyer −total, SINK +total. Key `market:purchase:<requestId>`; the same call again is `SUCCESS` with
+  empty `inboxIds` and no second charge, item or notice. Own listing → `INVALID`. The UI then calls `handoffs.claim` for
+  the returned `inboxIds` when the buyer is online.
+- Limits of listing calls:
+
+  | Case | Status |
+  |---|---|
+  | `price`, `bundleSize`, `purchases` or `quantity` ≤ 0; `createListing` with `quantity < bundleSize` | `INVALID` |
+  | `price > maxUnitPrice`; `bundleSize` or `items > maxListingStock`; `items` or `total` overflows | `LIMIT_EXCEEDED` |
+  | `items > stock` (never a partial purchase) | `OUT_OF_STOCK` |
+  | `buybackUnitPrice * bundleSize > price` or overflow, on admin save and on every buyback | `INVALID` |
+
+- Stock need not be a multiple of `bundleSize`: 70 items of size 16 are 4 purchases. A rest below one purchase stays in
+  stock, sold out until restocked, and can be withdrawn. A new size above the stock is allowed and is sold out too.
+- `changeTerms` sets price and size together; equal terms are `SUCCESS` without a new revision.
+- Size-one overloads without a bundle size (`createListing`, `changePrice`, `purchase`, `upsertAdminListing`) create size 1.
+  On an existing listing of another size they change nothing and answer `STALE_TERMS`, so a per-item price never buys or
+  reprices a bundle.
+- `PRICE_LOW`/`PRICE_HIGH` sort by `price`, the number on the card, not by the price per item.
+- Sale notices: one `sale_notices` row per seller, listing and buyer, added to in the purchase tx; player shops only.
+  `sales` counts `purchase` calls, `items` items, `income` is after tax, `last_at` is the newest sale. A claim returns the
+  rows by income, highest first, with the names of that moment; any status but `SUCCESS` leaves them stored. Restore a
+  claimed list at most once, and only if the seller left before the message was sent: it adds to rows written since. A
+  crash between claim and message loses the message, never money or items.
 - Slots: `ACTIVE` player listings ≤ `baseSlots + extra_slots`, `extra_slots ≤ maxExtraSlots`; slot purchase player→SINK
   `extraSlotPrice`, key `shop:slot:<requestId>`. Featured: player→SINK `featuredPrice`, `featured_until = now +
   featuredDurationSeconds*1000`, at most `maxFeaturedListings` concurrently featured, key `shop:feature:<requestId>`.
@@ -850,14 +914,94 @@ the main thread, check `player.hasDisconnected()` and the open view, then `redra
 | `MarketCategories` | `MarketCategory classify(ItemStack)` | shopui |
 
 ### 12.3 Screens
-Shop UI: browse/featured/favorites/categories/sort, anvil search and rename, confirm buy 1/16/64/custom with stale-terms
-re-confirm (show the new price), selling, slots, featuring, admin listings and buyback, buy orders, inbox claim single/all.
-Each confirm screen creates one `requestId` reused on repeated clicks.
+Shop UI: browse/featured/favorites/categories/sort, anvil search and rename, confirm buy preset/custom with stale-terms
+re-confirm (show the new price; a new bundle size goes back to the listing), selling, slots, featuring, admin listings and
+buyback, buy orders, inbox claim single/all. Each confirm screen creates one `requestId` reused on repeated clicks. Texts
+and slots of the listing menus: §12.5.
 
 ### 12.4 Hub, daily, coinflip
 Hub links all screens. Daily shows the cycle calendar from `DailySettings` + `DailyStatus`. Coinflip lobby lists
 `openChallenges()`; `CoinflipAnimator.play` is invoked from `CoinflipEvent.Settled` only, animates over
 `animationTicks` on the server tick, then shows the already-settled result with chat (clickable rematch) and ActionBar.
+
+### 12.5 Listing menus on the wire (shared with Better-UI 3.5.0)
+Better-UI reads titles, row counts, slots, names and lore; there is no hidden data tag. The same text must be clear in a
+plain chest. Slots count from 0. Server strings come from `ui.ListingText`.
+
+**Listing icon.** Every icon of a stored listing (market and shop grids, slot 4 of `Listing` and `Manage listing`, buy
+confirm) has these lines after the item's own lore, in this order:
+
+| Line | Size 1 | Size 16 |
+|---|---|---|
+| Price | `Price: 20 coins each` | `Price: 20 coins for 16 items, 1.25 coins each` |
+| Marker, always sent | `Per purchase: 1 item` | `Per purchase: 16 items` |
+| Stock, in items | `Stock: 28`, `Stock: 0`, `Stock: Unlimited` | the same |
+| Only if 0 < stock < size | - | `Sold out: 12 left, a purchase needs 16` |
+| Only with buyback | `Buys at: 1 coin` | `Buys at: 1 coin per item` |
+| Then as before | `Shop: `, `Sold: `, `Featured`, `Click to ...` | the same |
+
+- Amount: the icon count is `bundleSize` if that fits the item's max stack size, else 1. It is never stock and never
+  clamped (128 is not shown as 64); the marker has the real number.
+- Money is `Money.format` with the server's currency (`20 coins`, `$20`, `1,250 coins`). The client shows it as it is and
+  never calculates with it. Item and purchase counts are plain digits without grouping: `1 item`, `1250 items`.
+- Price per item is display only: exact `1.25 coins each`; not exact, rounded half up to the smallest coin,
+  `about 3.33 coins each`; rounded to zero `under 0.01 coins each`.
+- Every price line matches `Price: (.+) each`: Better-UI 3.4.0 and older hide a listing without it.
+- Better-UI reads `You get:`, `Total:`, `Cost:` and `Now:` as money and `4/16` as a progress bar, so an item count never
+  uses those forms.
+
+**Reading an icon**
+1. Search the price line from the last lore line up; the item's own lore above it can look the same. The facts follow it.
+2. With `Per purchase: N`, N = 1: the price is the text before ` each`. N > 1: the price is the text before the last
+   ` for N items, `; the price per item is the text after it, without ` each`.
+3. Without `Per purchase:` the server is 2.1.0 or older: the price is per item, the size is 1, and the icon count is
+   **stock**, so do not draw it.
+4. Sold out = numeric stock < N.
+
+**`Listing`, 4 rows**
+
+| Slot | Content |
+|---|---|
+| 4 | Listing icon. New buy view only with the marker |
+| 10, 11, 12 | `Buy 16 items`, lore `Total: 20 coins`. Size 1: 1/16/64 purchases, else 1/2/4 |
+| 13 | `Buy another amount`; the prompt counts purchases, up to what stock, balance and limits allow |
+| 19-23 | Selling back, per item, as before |
+
+An option that is not possible is gray dye with the same name, its `Total:` and one reason: `Unavailable: only 12 in stock`,
+`none in stock`, `at most 64 items at once`, `you need 5 coins more` or `the total is too large`. The buy confirm adds
+`Buying: 32 items (2 purchases)` (size 1: `Buying: 2 items`), `Total:` and `Balance:`.
+Servers up to 2.1.0 send `Buy N` with `Total:`, `Not enough stock for N` and `Buy custom amount`; there N is items.
+
+**`Manage listing`, 4 rows:** 16 `Change price`, lore `Now: 20 coins for 16 items` (size 1: `Now: 20 coins each`);
+18 `Items per purchase: 16`. Restock and withdraw count items.
+
+**`New admin listing`, `Edit admin listing`, 5 rows:** 22 `Items per purchase: 16`. Buyback price stays per item.
+
+**`Sell an item`, 6 rows** (4 rows up to 2.1.0; the client keeps both layouts)
+
+| Slot | Content |
+|---|---|
+| 4 | Chosen item, count as on a listing icon, no listing lines |
+| 10, 11, 13, 15, 16 | `-16`, `-1`, `Items per purchase: 16` (type), `+1`, `+16`; starts at 1 |
+| 20, 22, 24 | Price down, `Price per purchase: 20 coins` (type; `not set` at first), price up |
+| 28, 29, 31, 33, 34, 35 | `-10`, `-1`, `Put in stock: 64 items` (type), `+1`, `+10`, `All (64)`; steps are **items** |
+| 40 | Category |
+| 45 | Back |
+| 49 | `List for sale`, or gray with what is missing or too low |
+
+Client table: `....C....`, `.CC.C.CC.`, `..C.C.C..`, `.CC.C.CCC`, `....C....`, `K...K....`. Stock keeps exactly the typed number;
+listing needs at least one full purchase. Lore of 49: `Buyers pay 20 coins and get 16 items.`, then
+`You put in 64 items = 4 purchases.` or `You put in 70 items = 4 purchases, 6 items left over.`, then gross, tax and net of
+the whole purchases.
+
+**Prompt titles** new in 2.2.0: `Items per purchase`, `Items for <money>` (size, once a price is set), `Price for 1 item`,
+`Price for <N> items`, `How many times <N> items?`. Size 1 keeps `Buy how many?`. Older titles stay valid for older servers.
+
+| Pair | Result |
+|---|---|
+| Better-UI 3.4.0, server 2.2.0 | Right amount and price text; a rest below one purchase still shows Buy, the next menu refuses; `Sell an item` is a plain chest |
+| Better-UI 3.5.0, server 2.1.0 or older | Size 1, price per item, no stock on the icon, old layouts |
+| No Better-UI | Everything is in names and lore |
 
 ## 13. Commands and lifecycle — `com.simpleeconomy.command` (commands lane)
 
@@ -910,6 +1054,13 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
   the daily reminder 40 ticks after a join, when `shouldRemind` and the player has `DAILY`;
   `interest.payCompletedWeek()` every 6000 ticks.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
+- Sale notices (§11) have one path, claim then chat. `MarketEvent.Sale` only marks an online seller as due: now, or 5
+  seconds after their last sale message. A join marks them due after 40 ticks. The server tick claims and sends; if the
+  seller is gone by then, the claimed list is restored.
+  - Online, one row: `Alex bought 16x Oak Log from your shop: +19 coins`. More rows are combined into one message where
+    possible, never more than 3 lines and `and 4 more sales: +120 coins`.
+  - After a join, exactly one message for everything: `While you were away: 12 sales, 340 items, +1,250 coins`.
+  - Counts are items, coins are after tax.
 - `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, close open `ServerMenu`s, stop accepting new UI actions.
 - `ServerStoppedEvent` / `SERVER_STOPPED`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
 
