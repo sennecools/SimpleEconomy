@@ -111,8 +111,9 @@ abstract class ShopView implements MenuView {
         });
     }
 
-    // One chat line per screen; the button keeps showing the instruction.
+    // Chat gets one line per screen, the action bar every time.
     private void hint(Component instruction) {
+        Feedback.actionBar(player, instruction);
         if (hinted) {
             Feedback.play(player, SoundEvents.VILLAGER_NO, 0.5f, 1.0f);
         } else {

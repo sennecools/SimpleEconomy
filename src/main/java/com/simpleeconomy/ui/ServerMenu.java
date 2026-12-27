@@ -51,7 +51,7 @@ public final class ServerMenu extends ChestMenu {
         int rows = view.rows();
         Component title = view.title();
         if (player.containerMenu instanceof ServerMenu menu) {
-            if (menu.getRowCount() == rows && menu.title.equals(title)) {
+            if (menu.getRowCount() == rows && menu.title.equals(title) && menu.mayShow(view)) {
                 menu.show(view);
                 return;
             }
@@ -163,6 +163,11 @@ public final class ServerMenu extends ChestMenu {
             released = true;
             view.closed(player);
         }
+    }
+
+    // Clicks still under way carry the old menu id, so they must not reach a confirmation with other terms.
+    private boolean mayShow(MenuView next) {
+        return next == view || !(view instanceof ShopConfirmScreen);
     }
 
     private void show(MenuView next) {
