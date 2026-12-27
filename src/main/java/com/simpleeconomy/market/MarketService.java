@@ -50,6 +50,21 @@ public final class MarketService {
     private static final int MAX_REASON_LENGTH = 256;
     private static final int SCHEMA_MAX_SHOP_NAME_LENGTH = 64;
 
+    /** Sales of one listing to one buyer that the seller has not seen; income is after tax, the names are as of the claim. */
+    public record SaleNotice(UUID listingId, String displayName, UUID buyerId, Optional<String> buyerName, long sales,
+            long items, long income, long lastAt) {
+
+        public SaleNotice {
+            Objects.requireNonNull(listingId, "listingId");
+            Objects.requireNonNull(displayName, "displayName");
+            Objects.requireNonNull(buyerId, "buyerId");
+            Objects.requireNonNull(buyerName, "buyerName");
+            if (sales <= 0 || items <= 0 || income < 0) {
+                throw new IllegalArgumentException("invalid sale notice: " + sales + " sales, " + items + " items, " + income);
+            }
+        }
+    }
+
     private final DbExecutor db;
     private final EconomyService economy;
     private final HandoffService handoffs;
@@ -158,6 +173,12 @@ public final class MarketService {
 
     public CompletableFuture<MarketResult<ListingRecord>> createListing(PlayerInventoryPort seller, ItemKey item,
             String displayName, MarketCategory category, long quantity, long unitPrice) {
+        return createListing(seller, item, displayName, category, quantity, unitPrice, 1);
+    }
+
+    /** Quantity counts items and may leave a rest smaller than one purchase. */
+    public CompletableFuture<MarketResult<ListingRecord>> createListing(PlayerInventoryPort seller, ItemKey item,
+            String displayName, MarketCategory category, long quantity, long price, long bundleSize) {
         Objects.requireNonNull(seller, "seller");
         Objects.requireNonNull(item, "item");
         Objects.requireNonNull(category, "category");
@@ -165,7 +186,8 @@ public final class MarketService {
         UUID owner = seller.playerId();
         Optional<String> name = displayName(displayName);
         MarketStatus invalid = firstProblem(name.isEmpty() ? MarketStatus.INVALID : null,
-                quantityProblem(quantity, settings), priceProblem(unitPrice, settings));
+                quantityProblem(quantity, settings), priceProblem(price, settings), quantityProblem(bundleSize, settings),
+                quantity < bundleSize ? MarketStatus.INVALID : null);
         if (invalid != null) {
             return completed(invalid);
         }
@@ -189,8 +211,8 @@ public final class MarketService {
                 return fail(MarketStatus.LIMIT_EXCEEDED);
             }
             ListingRecord listing = new ListingRecord(UUID.randomUUID(), shop.get().shopId(), item, name.get(), category,
-                    unitPrice, OptionalLong.of(quantity), OptionalLong.empty(), OptionalLong.empty(), ListingState.ACTIVE,
-                    1, OptionalLong.empty(), 0, tx.now(), tx.now());
+                    price, bundleSize, OptionalLong.of(quantity), OptionalLong.empty(), OptionalLong.empty(),
+                    ListingState.ACTIVE, 1, OptionalLong.empty(), 0, tx.now(), tx.now());
             MarketRows.insertListing(c, listing);
             publish(tx, new MarketChanges().listing(listing));
             return ok(listing);
@@ -242,15 +264,27 @@ public final class MarketService {
         });
     }
 
+    /** Single-item listings only; a bundle answers STALE_TERMS. */
     public CompletableFuture<MarketResult<ListingRecord>> changePrice(UUID actor, UUID listingId, long expectedRevision,
             long unitPrice) {
+        return changeTerms(actor, listingId, expectedRevision, unitPrice, 1, true);
+    }
+
+    public CompletableFuture<MarketResult<ListingRecord>> changeTerms(UUID actor, UUID listingId, long expectedRevision,
+            long price, long bundleSize) {
+        return changeTerms(actor, listingId, expectedRevision, price, bundleSize, false);
+    }
+
+    private CompletableFuture<MarketResult<ListingRecord>> changeTerms(UUID actor, UUID listingId, long expectedRevision,
+            long price, long bundleSize, boolean singleItemOnly) {
         Objects.requireNonNull(actor, "actor");
         Objects.requireNonNull(listingId, "listingId");
-        MarketStatus invalid = priceProblem(unitPrice, settings());
+        MarketSettings settings = settings();
+        MarketStatus invalid = firstProblem(priceProblem(price, settings), quantityProblem(bundleSize, settings));
         if (invalid != null) {
             return completed(invalid);
         }
-        return write("market.listing.price", tx -> {
+        return write("market.listing.terms", tx -> {
             Connection c = tx.connection();
             Optional<ListingRecord> found = MarketRows.listing(c, listingId);
             if (found.isEmpty()) {
@@ -260,15 +294,16 @@ public final class MarketService {
             if (!ownsPlayerShop(MarketRows.shop(c, listing.shopId()), actor)) {
                 return fail(MarketStatus.NOT_OWNER);
             }
-            if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision) {
+            if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision
+                    || singleItemOnly && listing.bundleSize() != 1) {
                 return fail(MarketStatus.STALE_TERMS, listing);
             }
-            if (listing.unitPrice() == unitPrice) {
+            if (listing.price() == price && listing.bundleSize() == bundleSize) {
                 return ok(listing);
             }
-            MarketRows.updateOne(c, "UPDATE listings SET unit_price = ?, revision = revision + 1, updated_at = ? "
-                    + "WHERE listing_id = ? AND revision = ? AND state = 'ACTIVE'", unitPrice, tx.now(), listingId.toString(),
-                    expectedRevision);
+            MarketRows.updateOne(c, "UPDATE listings SET unit_price = ?, bundle_size = ?, revision = revision + 1, "
+                    + "updated_at = ? WHERE listing_id = ? AND revision = ? AND state = 'ACTIVE'", price, bundleSize, tx.now(),
+                    listingId.toString(), expectedRevision);
             return okListing(tx, listingId);
         });
     }
@@ -385,17 +420,26 @@ public final class MarketService {
         });
     }
 
+    /** Single-item listings only; a bundle answers STALE_TERMS. */
     public CompletableFuture<MarketResult<Purchase>> purchase(UUID buyer, UUID listingId, long expectedRevision,
             long expectedUnitPrice, long quantity, UUID requestId) {
+        return purchase(buyer, listingId, expectedRevision, expectedUnitPrice, 1, quantity, requestId);
+    }
+
+    /** Buys {@code purchases} times the whole bundle; the result, stock and events count items. */
+    public CompletableFuture<MarketResult<Purchase>> purchase(UUID buyer, UUID listingId, long expectedRevision,
+            long expectedPrice, long expectedBundleSize, long purchases, UUID requestId) {
         Objects.requireNonNull(buyer, "buyer");
         Objects.requireNonNull(listingId, "listingId");
         Objects.requireNonNull(requestId, "requestId");
         MarketSettings settings = settings();
-        MarketStatus invalid = firstProblem(quantityProblem(quantity, settings),
-                expectedUnitPrice <= 0 ? MarketStatus.INVALID : null);
-        if (invalid != null) {
-            return completed(invalid);
+        if (expectedPrice <= 0 || expectedBundleSize <= 0 || purchases <= 0) {
+            return completed(MarketStatus.INVALID);
         }
+        if (expectedBundleSize > settings.maxListingStock() / purchases) {
+            return completed(MarketStatus.LIMIT_EXCEEDED);
+        }
+        long items = Math.multiplyExact(expectedBundleSize, purchases);
         String key = "market:purchase:" + requestId;
         return write("market.purchase", tx -> {
             Connection c = tx.connection();
@@ -411,7 +455,7 @@ public final class MarketService {
             long total;
             long tax;
             try {
-                total = Money.multiply(expectedUnitPrice, quantity);
+                total = Money.multiply(expectedPrice, purchases);
                 tax = shop.kind() == ShopKind.PLAYER
                         ? Money.basisPoints(total, settings.salesTaxBps(), RoundingMode.FLOOR) : 0;
             } catch (ArithmeticException overflow) {
@@ -422,20 +466,20 @@ public final class MarketService {
                             new Posting(SystemAccounts.SINK, tax))
                     : postings(new Posting(buyer, -total), new Posting(SystemAccounts.SINK, total));
             LedgerRequest request = new LedgerRequest(TransactionType.MARKET_PURCHASE, key,
-                    reason("Bought " + quantity + "x " + listing.displayName()), Optional.of(buyer), postings);
+                    reason("Bought " + items + "x " + listing.displayName()), Optional.of(buyer), postings);
             if (MarketRows.ledgerKeyUsed(c, key)) {
                 PostResult posted = economy.ledger().post(tx, request);
                 if (posted instanceof PostResult.Rejected rejected) {
                     return fail(ledgerStatus(rejected.status()));
                 }
-                return ok(new Purchase(listingId, quantity, total, tax, List.of(),
+                return ok(new Purchase(listingId, items, total, tax, List.of(),
                         economy.ledger().toResult(posted, TransactionType.MARKET_PURCHASE, total)));
             }
             if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision
-                    || listing.unitPrice() != expectedUnitPrice) {
+                    || listing.price() != expectedPrice || listing.bundleSize() != expectedBundleSize) {
                 return fail(MarketStatus.STALE_TERMS);
             }
-            if (listing.stock().isPresent() && listing.stock().getAsLong() < quantity) {
+            if (listing.stock().isPresent() && listing.stock().getAsLong() < items) {
                 return fail(MarketStatus.OUT_OF_STOCK);
             }
             PostResult posted = economy.ledger().post(tx, request);
@@ -443,19 +487,41 @@ public final class MarketService {
                 return fail(ledgerStatus(rejected.status()));
             }
             MarketRows.updateOne(c, "UPDATE listings SET stock = stock - ?, total_sold = total_sold + ?, revision = revision + ?, "
-                    + "updated_at = ? WHERE listing_id = ? AND revision = ? AND unit_price = ? AND state = 'ACTIVE' "
-                    + "AND (stock IS NULL OR stock >= ?)", quantity, quantity,
+                    + "updated_at = ? WHERE listing_id = ? AND revision = ? AND unit_price = ? AND bundle_size = ? "
+                    + "AND state = 'ACTIVE' AND (stock IS NULL OR stock >= ?)", items, items,
                     shop.kind() == ShopKind.ADMIN && listing.stock().isPresent() ? 1 : 0, tx.now(), listingId.toString(),
-                    expectedRevision, expectedUnitPrice, quantity);
-            UUID inboxId = handoffs.addToInbox(tx, buyer, new ItemLine(listing.item(), quantity),
+                    expectedRevision, expectedPrice, expectedBundleSize, items);
+            UUID inboxId = handoffs.addToInbox(tx, buyer, new ItemLine(listing.item(), items),
                     InboxSource.MARKET_PURCHASE, listingId.toString());
+            if (shop.owner().isPresent()) {
+                MarketRows.addSaleNotice(c, shop.owner().get(), listingId, buyer, 1, items, total - tax, tx.now());
+            }
             publishListing(tx, listingId);
-            Purchase purchase = new Purchase(listingId, quantity, total, tax, List.of(inboxId),
+            Purchase purchase = new Purchase(listingId, items, total, tax, List.of(inboxId),
                     economy.ledger().toResult(posted, TransactionType.MARKET_PURCHASE, total));
             return shop.owner()
                     .map(seller -> ok(purchase, new MarketEvent.Sale(seller, buyer, listingId, listing.displayName(),
-                            quantity, total - tax)))
+                            items, total - tax)))
                     .orElseGet(() -> ok(purchase));
+        });
+    }
+
+    /** Hands out and deletes the seller's unseen sales in one transaction; any status but SUCCESS leaves them stored. */
+    public CompletableFuture<MarketResult<List<SaleNotice>>> claimSaleNotices(UUID seller) {
+        Objects.requireNonNull(seller, "seller");
+        return write("market.notices.claim", tx -> ok(MarketRows.takeSaleNotices(tx.connection(), seller)));
+    }
+
+    /** Puts back a claimed list that could not be shown; call at most once per claim, because it adds to newer sales. */
+    public CompletableFuture<MarketResult<Boolean>> restoreSaleNotices(UUID seller, List<SaleNotice> notices) {
+        Objects.requireNonNull(seller, "seller");
+        List<SaleNotice> restored = List.copyOf(notices);
+        return write("market.notices.restore", tx -> {
+            for (SaleNotice notice : restored) {
+                MarketRows.addSaleNotice(tx.connection(), seller, notice.listingId(), notice.buyerId(), notice.sales(),
+                        notice.items(), notice.income(), notice.lastAt());
+            }
+            return ok(true);
         });
     }
 
@@ -632,10 +698,26 @@ public final class MarketService {
         });
     }
 
-    /** Admin listing revisions advance on every change, including sales and buybacks that move stock or budget. */
+    /** Single-item listings only; editing a bundle answers STALE_TERMS. */
     public CompletableFuture<MarketResult<ListingRecord>> upsertAdminListing(UUID admin, UUID shopId,
             Optional<UUID> listingId, long expectedRevision, ItemKey item, String displayName, MarketCategory category,
             OptionalLong stock, long unitPrice, OptionalLong buybackUnitPrice, OptionalLong buybackBudget) {
+        return upsertAdminListing(admin, shopId, listingId, expectedRevision, item, displayName, category, stock, unitPrice,
+                1, buybackUnitPrice, buybackBudget, true);
+    }
+
+    /** Admin listing revisions advance on every change, including sales and buybacks that move stock or budget. */
+    public CompletableFuture<MarketResult<ListingRecord>> upsertAdminListing(UUID admin, UUID shopId,
+            Optional<UUID> listingId, long expectedRevision, ItemKey item, String displayName, MarketCategory category,
+            OptionalLong stock, long price, long bundleSize, OptionalLong buybackUnitPrice, OptionalLong buybackBudget) {
+        return upsertAdminListing(admin, shopId, listingId, expectedRevision, item, displayName, category, stock, price,
+                bundleSize, buybackUnitPrice, buybackBudget, false);
+    }
+
+    private CompletableFuture<MarketResult<ListingRecord>> upsertAdminListing(UUID admin, UUID shopId,
+            Optional<UUID> listingId, long expectedRevision, ItemKey item, String displayName, MarketCategory category,
+            OptionalLong stock, long price, long bundleSize, OptionalLong buybackUnitPrice, OptionalLong buybackBudget,
+            boolean singleItemOnly) {
         Objects.requireNonNull(admin, "admin");
         Objects.requireNonNull(shopId, "shopId");
         Objects.requireNonNull(listingId, "listingId");
@@ -647,11 +729,12 @@ public final class MarketService {
         MarketSettings settings = settings();
         Optional<String> name = displayName(displayName);
         MarketStatus invalid = firstProblem(name.isEmpty() ? MarketStatus.INVALID : null,
-                priceProblem(unitPrice, settings),
+                priceProblem(price, settings), quantityProblem(bundleSize, settings),
                 stock.isPresent() && stock.getAsLong() < 0 ? MarketStatus.INVALID : null,
                 stock.isPresent() && stock.getAsLong() > settings.maxListingStock() ? MarketStatus.LIMIT_EXCEEDED : null,
                 buybackUnitPrice.isPresent() ? priceProblem(buybackUnitPrice.getAsLong(), settings) : null,
-                buybackUnitPrice.isPresent() && buybackUnitPrice.getAsLong() > unitPrice ? MarketStatus.INVALID : null,
+                buybackUnitPrice.isPresent() && buybackBeatsPrice(buybackUnitPrice.getAsLong(), price, bundleSize)
+                        ? MarketStatus.INVALID : null,
                 buybackBudget.isPresent() && (buybackBudget.getAsLong() < 0 || buybackUnitPrice.isEmpty())
                         ? MarketStatus.INVALID : null);
         if (invalid != null) {
@@ -667,9 +750,9 @@ public final class MarketService {
                 return fail(MarketStatus.INVALID);
             }
             if (listingId.isEmpty()) {
-                ListingRecord listing = new ListingRecord(UUID.randomUUID(), shopId, item, name.get(), category, unitPrice,
-                        stock, buybackUnitPrice, buybackBudget, ListingState.ACTIVE, 1, OptionalLong.empty(), 0, tx.now(),
-                        tx.now());
+                ListingRecord listing = new ListingRecord(UUID.randomUUID(), shopId, item, name.get(), category, price,
+                        bundleSize, stock, buybackUnitPrice, buybackBudget, ListingState.ACTIVE, 1, OptionalLong.empty(), 0,
+                        tx.now(), tx.now());
                 MarketRows.insertListing(c, listing);
                 publish(tx, new MarketChanges().listing(listing));
                 return ok(listing);
@@ -679,10 +762,11 @@ public final class MarketService {
                 return fail(MarketStatus.NOT_FOUND);
             }
             ListingRecord listing = found.get();
-            if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision) {
+            if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision
+                    || singleItemOnly && listing.bundleSize() != 1) {
                 return fail(MarketStatus.STALE_TERMS, listing);
             }
-            boolean changed = listing.unitPrice() != unitPrice || !listing.item().equals(item)
+            boolean changed = listing.price() != price || listing.bundleSize() != bundleSize || !listing.item().equals(item)
                     || !listing.displayName().equals(name.get()) || listing.category() != category
                     || !listing.stock().equals(stock) || !listing.buybackUnitPrice().equals(buybackUnitPrice)
                     || !listing.buybackBudget().equals(buybackBudget);
@@ -690,11 +774,11 @@ public final class MarketService {
                 return ok(listing);
             }
             MarketRows.updateOne(c, "UPDATE listings SET item_id = ?, item_snbt = ?, item_data_version = ?, "
-                    + "display_name = ?, category = ?, unit_price = ?, stock = ?, buyback_unit_price = ?, "
+                    + "display_name = ?, category = ?, unit_price = ?, bundle_size = ?, stock = ?, buyback_unit_price = ?, "
                     + "buyback_budget = ?, revision = revision + 1, updated_at = ? "
                     + "WHERE listing_id = ? AND revision = ? AND state = 'ACTIVE'", item.itemId(), item.snbt(),
-                    item.dataVersion(), name.get(), category.name(), unitPrice, stock, buybackUnitPrice, buybackBudget,
-                    tx.now(), listing.listingId().toString(), expectedRevision);
+                    item.dataVersion(), name.get(), category.name(), price, bundleSize, stock, buybackUnitPrice,
+                    buybackBudget, tx.now(), listing.listingId().toString(), expectedRevision);
             return okListing(tx, listing.listingId());
         });
     }
@@ -917,7 +1001,7 @@ public final class MarketService {
                 || listing.buybackUnitPrice().isEmpty() || listing.buybackUnitPrice().getAsLong() != expectedUnitPrice) {
             return MarketStatus.STALE_TERMS;
         }
-        if (listing.buybackUnitPrice().getAsLong() > listing.unitPrice()) {
+        if (buybackBeatsPrice(expectedUnitPrice, listing.price(), listing.bundleSize())) {
             return MarketStatus.INVALID;
         }
         long paid;
@@ -935,6 +1019,11 @@ public final class MarketService {
         return null;
     }
 
+    /** True when selling a bought bundle back item by item would pay more than it cost; dividing cannot overflow. */
+    private static boolean buybackBeatsPrice(long buybackUnitPrice, long price, long bundleSize) {
+        return buybackUnitPrice > price / bundleSize;
+    }
+
     private static MarketStatus quantityProblem(long quantity, MarketSettings settings) {
         if (quantity <= 0) {
             return MarketStatus.INVALID;
@@ -942,11 +1031,11 @@ public final class MarketService {
         return quantity > settings.maxListingStock() ? MarketStatus.LIMIT_EXCEEDED : null;
     }
 
-    private static MarketStatus priceProblem(long unitPrice, MarketSettings settings) {
-        if (unitPrice <= 0) {
+    private static MarketStatus priceProblem(long price, MarketSettings settings) {
+        if (price <= 0) {
             return MarketStatus.INVALID;
         }
-        return unitPrice > settings.maxUnitPrice() ? MarketStatus.LIMIT_EXCEEDED : null;
+        return price > settings.maxUnitPrice() ? MarketStatus.LIMIT_EXCEEDED : null;
     }
 
     private static MarketStatus firstProblem(MarketStatus... problems) {

@@ -194,9 +194,24 @@ public final class Migrations {
             ALTER TABLE daily_rewards ADD COLUMN grace_days INTEGER NOT NULL DEFAULT 0 CHECK (grace_days >= 0);
             """;
 
+    private static final String V3_LISTING_BUNDLES = """
+            ALTER TABLE listings ADD COLUMN bundle_size INTEGER NOT NULL DEFAULT 1 CHECK (bundle_size >= 1);
+            CREATE TABLE sale_notices (
+              seller_id TEXT NOT NULL REFERENCES accounts(account_id),
+              listing_id TEXT NOT NULL REFERENCES listings(listing_id),
+              buyer_id TEXT NOT NULL REFERENCES accounts(account_id),
+              sales INTEGER NOT NULL CHECK (sales > 0),
+              items INTEGER NOT NULL CHECK (items > 0),
+              income INTEGER NOT NULL CHECK (income >= 0),
+              last_at INTEGER NOT NULL,
+              PRIMARY KEY (seller_id, listing_id, buyer_id)
+            ) STRICT, WITHOUT ROWID;
+            """;
+
     public static final List<Migration> ALL = checked(List.of(
             new Migration(1, "initial", V1_INITIAL),
-            new Migration(2, "daily grace days", V2_DAILY_GRACE)));
+            new Migration(2, "daily grace days", V2_DAILY_GRACE),
+            new Migration(3, "listing bundles and sale notices", V3_LISTING_BUNDLES)));
 
     private Migrations() {
     }
