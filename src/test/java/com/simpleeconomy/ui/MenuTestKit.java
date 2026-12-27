@@ -79,6 +79,8 @@ final class MenuTestKit {
         Unsafe unsafe = unsafe();
         long handle = unsafe.objectFieldOffset(Permissions.Node.class.getDeclaredField("handle"));
         PermissionNode<?> shop = (PermissionNode<?>) unsafe.getObject(Permissions.SHOP, handle);
+        // Loads the class first: its initializer clears the handler.
+        PermissionAPI.getActivePermissionHandler();
         putStatic(PermissionAPI.class, "activeHandler", new DefaultPermissionHandler(List.of(shop)));
         //?}
         putStatic(EconomyRuntime.class, "current", allocate(EconomyRuntime.class));
@@ -118,6 +120,8 @@ final class MenuTestKit {
         boolean dead;
         boolean gone;
         List<Component> messages;
+        List<Component> actionBar;
+        private int lastContainerId;
         private Queue<Runnable> serverTasks;
 
         private TestPlayer(MinecraftServer server, ServerLevel level, GameProfile profile, ClientInformation information) {
@@ -133,8 +137,10 @@ final class MenuTestKit {
             //?}
             player.serverTasks = new ArrayDeque<>();
             player.messages = new ArrayList<>();
+            player.actionBar = new ArrayList<>();
             DedicatedServer server = allocate(DedicatedServer.class);
             put(server, BlockableEventLoop.class, "pendingRunnables", player.serverTasks);
+            put(server, MinecraftServer.class, "serverThread", Thread.currentThread());
             PlayerList players = allocate(DedicatedPlayerList.class);
             Map<UUID, ServerPlayer> online = new HashMap<>();
             online.put(player.getUUID(), player);
@@ -176,8 +182,8 @@ final class MenuTestKit {
         @Override
         public OptionalInt openMenu(MenuProvider provider) {
             closeContainer();
-            containerMenu = provider.createMenu(1, inventory, this);
-            return OptionalInt.of(1);
+            containerMenu = provider.createMenu(++lastContainerId, inventory, this);
+            return OptionalInt.of(lastContainerId);
         }
 
         @Override
@@ -191,6 +197,11 @@ final class MenuTestKit {
         @Override
         public void sendSystemMessage(Component message) {
             messages.add(message);
+        }
+
+        @Override
+        public void displayClientMessage(Component message, boolean overlay) {
+            (overlay ? actionBar : messages).add(message);
         }
 
         @Override
