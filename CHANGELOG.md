@@ -13,15 +13,16 @@ Your config keeps working and is not changed. Existing listings keep their price
   for every 16 items they get.
 - Listings show the price, how many items you get per purchase and the stock as separate lines. The number on the item
   is what you get per purchase (up to one stack), no longer the stock.
-- The buy menu shows how many items you get and the total for every option. Options you can't use say why.
+- The buy menu shows how many items you get and the total before you pay. Options you can't use say why.
 - The sell menu has separate steps for items per purchase, price per purchase and stock, and sums up the deal before you
   list it. You can change the amount per purchase of an existing listing too.
 - Admin shop listings can use an amount per purchase as well.
-- Sellers get a message with the buyer, the items and the coins they earned. Quick sales in a row are combined, and
-  sales made while you were offline are summed up in one message when you join.
+- Online sellers get a message with the buyer, the items and the coins they earned. Quick sales in a row are combined.
+  After a join, one message gives the total sales, items and coins from while you were away.
 - Buyback and buy orders still work per item. A listing can't buy items back for more than it sells them for.
 - `market.maxUnitPrice` now limits the price of one purchase in a shop. For buy orders and buyback it is still the price
   of one item.
+- Menu items can no longer be moved by other mods.
 
 ## 2.1.0
 
