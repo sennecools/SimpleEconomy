@@ -18,11 +18,12 @@ import net.minecraft.world.item.Items;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
 final class MarketListingScreen extends ShopView {
-    private static final long[] PRESETS = {1, 16, 64};
+    private static final long[] SELL_PRESETS = {1, 16, 64};
 
     private final UUID listingId;
     private final Runnable back;
@@ -58,7 +59,7 @@ final class MarketListingScreen extends ShopView {
         }
         ListingRecord listing = found.get();
         ShopRecord shop = foundShop.get();
-        set(4, icon(runtime, listing, shop, listing.stock().orElse(1), List.of()));
+        set(4, icon(runtime, listing, shop, List.of()));
         button(30, ShopUi.button(Items.CHEST, ShopUi.text("Visit " + shop.name(), ChatFormatting.AQUA)),
                 click -> MarketScreen.openShop(player, shop.shopId()));
         if (ShopUi.owns(shop, player.getUUID())) {
@@ -89,49 +90,70 @@ final class MarketListingScreen extends ShopView {
     }
 
     private void buyButtons(EconomyRuntime runtime, ListingRecord listing) {
-        long available = listing.stock().orElse(Long.MAX_VALUE);
-        for (int i = 0; i < PRESETS.length; i++) {
-            long quantity = PRESETS[i];
-            if (quantity <= available) {
-                button(10 + i, ShopUi.button(Items.EMERALD, ShopUi.text("Buy " + quantity, ChatFormatting.GREEN),
-                                ShopUi.text("Total: " + total(runtime, listing.unitPrice(), quantity), ChatFormatting.GOLD)),
-                        click -> confirmBuy(listing, quantity, Optional.empty()));
-            } else {
-                set(10 + i, ShopUi.button(Items.GRAY_DYE, ShopUi.text("Not enough stock for " + quantity, ChatFormatting.GRAY)));
-            }
+        ListingText text = ShopUi.listingText(runtime, listing);
+        long balance = balance(runtime);
+        long[] amounts = text.amounts();
+        for (int i = 0; i < amounts.length; i++) {
+            int slot = 10 + i;
+            long purchases = amounts[i];
+            Component total = ShopUi.text(text.totalLine(purchases), ChatFormatting.GOLD);
+            text.unavailableLine(purchases, balance).ifPresentOrElse(
+                    reason -> set(slot, unavailable(text.buyLabel(purchases), total, ShopUi.text(reason, ChatFormatting.RED))),
+                    () -> button(slot, ShopUi.button(Items.EMERALD, ShopUi.text(text.buyLabel(purchases), ChatFormatting.GREEN),
+                            total), click -> confirmBuy(listing, purchases, Optional.empty())));
         }
-        if (available > 0) {
-            long max = listing.stock().orElse(runtime.config().current().market().maxListingStock());
-            button(13, ShopUi.button(Items.NAME_TAG, ShopUi.text("Buy custom amount", ChatFormatting.GREEN)),
-                    click -> promptNumber("Buy how many?", max, quantity -> confirmBuy(listing, quantity, Optional.empty())));
-        }
+        String another = "Buy another amount";
+        text.unavailableLine(1, balance).ifPresentOrElse(
+                reason -> set(13, unavailable(another, ShopUi.text(reason, ChatFormatting.RED))),
+                () -> {
+                    long max = text.maxPurchases(balance);
+                    String most = "Up to " + ListingText.itemCount(max * listing.bundleSize());
+                    button(13, ShopUi.button(Items.NAME_TAG, ShopUi.text(another, ChatFormatting.GREEN),
+                                    ShopUi.text(most, ChatFormatting.GRAY)),
+                            click -> promptNumber(text.amountPrompt(), max,
+                                    purchases -> confirmBuy(listing, purchases, Optional.empty())));
+                });
     }
 
     private void sellButtons(EconomyRuntime runtime, ListingRecord listing, long price) {
-        long owned = InventoryPort.of(player).count(listing.item());
-        long budget = listing.buybackBudget().isPresent() ? listing.buybackBudget().getAsLong() / price : Long.MAX_VALUE;
-        long max = Math.min(owned, budget);
-        for (int i = 0; i < PRESETS.length; i++) {
-            long quantity = PRESETS[i];
-            sellButton(runtime, listing, 19 + i, quantity, max);
+        SellLimits limits = new SellLimits(InventoryPort.of(player).count(listing.item()),
+                listing.buybackBudget().orElse(Long.MAX_VALUE) / price,
+                Math.max(0, runtime.config().current().market().maxListingStock() - listing.stock().orElse(0)));
+        for (int i = 0; i < SELL_PRESETS.length; i++) {
+            sellButton(runtime, listing, price, 19 + i, SELL_PRESETS[i], limits);
         }
-        sellButton(runtime, listing, 22, max, max);
-        if (max > 0) {
-            button(23, ShopUi.button(Items.NAME_TAG, ShopUi.text("Sell custom amount", ChatFormatting.YELLOW)),
-                    click -> promptNumber("Sell how many?", max, quantity -> confirmSell(listing, quantity, Optional.empty())));
+        long max = limits.max();
+        if (max == 0) {
+            set(22, unavailable("Cannot sell any items", ShopUi.text(limits.problem(1).orElseThrow(), ChatFormatting.RED)));
+            return;
         }
+        sellButton(runtime, listing, price, 22, max, limits);
+        button(23, ShopUi.button(Items.NAME_TAG, ShopUi.text("Sell custom amount", ChatFormatting.YELLOW),
+                        ShopUi.text("Up to " + ListingText.itemCount(max), ChatFormatting.GRAY)),
+                click -> promptNumber("Sell how many?", max, quantity -> confirmSell(listing, quantity, Optional.empty())));
     }
 
-    private void sellButton(EconomyRuntime runtime, ListingRecord listing, int slot, long quantity, long max) {
-        if (quantity > 0 && quantity <= max) {
-            button(slot, ShopUi.button(Items.GOLD_NUGGET, ShopUi.text("Sell " + quantity, ChatFormatting.YELLOW),
-                            ShopUi.text("You get: " + total(runtime, listing.buybackUnitPrice().orElseThrow(), quantity),
-                                    ChatFormatting.GOLD)),
-                    click -> confirmSell(listing, quantity, Optional.empty()));
-        } else {
-            set(slot, ShopUi.button(Items.GRAY_DYE, ShopUi.text("Cannot sell " + (quantity > 0 ? quantity : "any"),
-                    ChatFormatting.GRAY)));
-        }
+    private void sellButton(EconomyRuntime runtime, ListingRecord listing, long price, int slot, long quantity,
+                            SellLimits limits) {
+        String items = ListingText.itemCount(quantity);
+        limits.problem(quantity).ifPresentOrElse(
+                reason -> set(slot, unavailable("Cannot sell " + items, ShopUi.text(reason, ChatFormatting.RED))),
+                () -> button(slot, ShopUi.button(Items.GOLD_NUGGET, ShopUi.text("Sell " + items, ChatFormatting.YELLOW),
+                                ShopUi.text("You get: " + total(runtime, price, quantity), ChatFormatting.GOLD),
+                                ShopUi.text(perItem(runtime, price), ChatFormatting.GRAY)),
+                        click -> confirmSell(listing, quantity, Optional.empty())));
+    }
+
+    private static ItemStack unavailable(String name, Component... lore) {
+        return ShopUi.button(Items.GRAY_DYE, ShopUi.text(name, ChatFormatting.GRAY), lore);
+    }
+
+    private long balance(EconomyRuntime runtime) {
+        return runtime.economy().getBalance(player.getUUID());
+    }
+
+    private static String perItem(EconomyRuntime runtime, long price) {
+        return ShopUi.money(runtime, price) + " per item";
     }
 
     private static String total(EconomyRuntime runtime, long unitPrice, long quantity) {
@@ -142,45 +164,44 @@ final class MarketListingScreen extends ShopView {
         }
     }
 
-    private ItemStack icon(EconomyRuntime runtime, ListingRecord listing, ShopRecord shop, long amount,
-                           List<Component> extra) {
-        List<Component> lore = new ArrayList<>();
-        lore.add(ShopUi.text("Price: " + ShopUi.money(runtime, listing.unitPrice()) + " each", ChatFormatting.GOLD));
-        lore.add(ShopUi.text("Stock: " + ShopUi.stock(listing), ChatFormatting.GRAY));
-        listing.buybackUnitPrice().ifPresent(price ->
-                lore.add(ShopUi.text("Buys at: " + ShopUi.money(runtime, price), ChatFormatting.GREEN)));
-        lore.add(ShopUi.text("Shop: " + shop.name() + " (" + ShopUi.seller(runtime, shop) + ")", ChatFormatting.GRAY));
-        lore.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
-        lore.addAll(extra);
-        return ShopUi.item(player, listing.item(), listing.displayName(), amount, lore);
+    private ItemStack icon(EconomyRuntime runtime, ListingRecord listing, ShopRecord shop, List<Component> extra) {
+        List<Component> details = new ArrayList<>();
+        details.add(ShopUi.text("Shop: " + shop.name() + " (" + ShopUi.seller(runtime, shop) + ")", ChatFormatting.GRAY));
+        details.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
+        details.addAll(extra);
+        return ShopUi.listingIcon(runtime, player, listing, details);
     }
 
-    private List<Component> terms(EconomyRuntime runtime, String action, long quantity, long unitPrice,
-                                  Optional<String> notice) {
-        List<Component> lines = new ArrayList<>();
-        notice.ifPresent(text -> lines.add(ShopUi.text(text, ChatFormatting.RED)));
-        lines.add(ShopUi.text(action + ": " + quantity, ChatFormatting.WHITE));
-        lines.add(ShopUi.text("Unit price: " + ShopUi.money(runtime, unitPrice), ChatFormatting.GOLD));
-        lines.add(ShopUi.text("Total: " + total(runtime, unitPrice, quantity), ChatFormatting.GOLD));
-        lines.add(ShopUi.text("Balance: " + ShopUi.money(runtime, runtime.economy().getBalance(player.getUUID())),
-                ChatFormatting.GRAY));
-        return lines;
+    private void confirm(String heading, ListingRecord terms, BiFunction<EconomyRuntime, ListingRecord, List<Component>> lines,
+                         Consumer<ShopConfirmScreen> onConfirm) {
+        new ShopConfirmScreen(player, heading, runtime -> {
+            // The same revision has the same terms but can have newer stock.
+            ListingRecord shown = active(runtime, listingId)
+                    .filter(latest -> latest.revision() == terms.revision()).orElse(terms);
+            return runtime.market().view().shop(terms.shopId())
+                    .map(shop -> icon(runtime, shown, shop, lines.apply(runtime, shown)))
+                    .orElseGet(() -> ShopUi.button(Items.BARRIER, ShopUi.text("Shop not found", ChatFormatting.RED)));
+        }, onConfirm, this::show).show();
     }
 
-    private void confirmBuy(ListingRecord listing, long quantity, Optional<String> notice) {
-        new ShopConfirmScreen(player, "Confirm purchase",
-                runtime -> runtime.market().view().shop(listing.shopId())
-                        .map(shop -> icon(runtime, listing, shop, quantity,
-                                terms(runtime, "Buying", quantity, listing.unitPrice(), notice)))
-                        .orElseGet(() -> ShopUi.button(Items.BARRIER, ShopUi.text("Shop not found", ChatFormatting.RED))),
-                screen -> purchase(screen, listing, quantity),
-                this::show).show();
+    private void confirmBuy(ListingRecord terms, long purchases, Optional<String> notice) {
+        confirm("Confirm purchase", terms, (runtime, listing) -> {
+            ListingText text = ShopUi.listingText(runtime, listing);
+            long balance = balance(runtime);
+            List<Component> lines = new ArrayList<>();
+            notice.ifPresent(line -> lines.add(ShopUi.text(line, ChatFormatting.RED)));
+            lines.add(ShopUi.text(text.buyingLine(purchases), ChatFormatting.WHITE));
+            lines.add(ShopUi.text(text.totalLine(purchases), ChatFormatting.GOLD));
+            lines.add(ShopUi.text("Balance: " + ShopUi.money(runtime, balance), ChatFormatting.GRAY));
+            text.unavailableLine(purchases, balance).ifPresent(line -> lines.add(ShopUi.text(line, ChatFormatting.RED)));
+            return lines;
+        }, screen -> purchase(screen, terms, purchases));
     }
 
-    private void purchase(ShopConfirmScreen screen, ListingRecord terms, long quantity) {
+    private void purchase(ShopConfirmScreen screen, ListingRecord terms, long purchases) {
         EconomyRuntime.current().ifPresent(runtime -> screen.submit(
-                runtime.market().purchase(player.getUUID(), listingId, terms.revision(), terms.unitPrice(), quantity,
-                        screen.requestId()),
+                runtime.market().purchase(player.getUUID(), listingId, terms.revision(), terms.price(), terms.bundleSize(),
+                        purchases, screen.requestId()),
                 (current, result) -> {
                     switch (result.status()) {
                         case SUCCESS -> {
@@ -196,11 +217,15 @@ final class MarketListingScreen extends ShopView {
                         case STALE_TERMS -> {
                             ShopUi.fail(current, result.status());
                             if (screen.isCurrent()) {
-                                active(runtime, listingId).ifPresentOrElse(
-                                        latest -> confirmBuy(latest, quantity, Optional.of(latest.unitPrice() == terms.unitPrice()
-                                                ? "The listing changed, confirm again"
-                                                : "Price changed to " + ShopUi.money(runtime, latest.unitPrice()))),
-                                        this::show);
+                                active(runtime, listingId)
+                                        .filter(latest -> latest.item().equals(terms.item())
+                                                && latest.bundleSize() == terms.bundleSize())
+                                        .ifPresentOrElse(latest -> confirmBuy(latest, purchases, Optional.of(
+                                                        latest.price() == terms.price()
+                                                                ? "The listing changed, confirm again"
+                                                                : "Price changed. "
+                                                                        + ShopUi.listingText(runtime, latest).nowLine())),
+                                                this::show);
                             }
                         }
                         case OUT_OF_STOCK, NOT_FOUND -> {
@@ -214,20 +239,19 @@ final class MarketListingScreen extends ShopView {
                 }));
     }
 
-    private void confirmSell(ListingRecord listing, long quantity, Optional<String> notice) {
-        long price = listing.buybackUnitPrice().orElseThrow();
-        new ShopConfirmScreen(player, "Confirm sale",
-                runtime -> runtime.market().view().shop(listing.shopId())
-                        .map(shop -> {
-                            List<Component> lines = terms(runtime, "Selling", quantity, price, notice);
-                            OptionalLong budget = listing.buybackBudget();
-                            budget.ifPresent(value -> lines.add(ShopUi.text(
-                                    "Budget left: " + ShopUi.money(runtime, value), ChatFormatting.GRAY)));
-                            return icon(runtime, listing, shop, quantity, lines);
-                        })
-                        .orElseGet(() -> ShopUi.button(Items.BARRIER, ShopUi.text("Shop not found", ChatFormatting.RED))),
-                screen -> sell(screen, listing, quantity),
-                this::show).show();
+    private void confirmSell(ListingRecord terms, long quantity, Optional<String> notice) {
+        long price = terms.buybackUnitPrice().orElseThrow();
+        confirm("Confirm sale", terms, (runtime, listing) -> {
+            List<Component> lines = new ArrayList<>();
+            notice.ifPresent(line -> lines.add(ShopUi.text(line, ChatFormatting.RED)));
+            lines.add(ShopUi.text("Selling: " + ListingText.itemCount(quantity), ChatFormatting.WHITE));
+            lines.add(ShopUi.text("Unit price: " + perItem(runtime, price), ChatFormatting.GOLD));
+            lines.add(ShopUi.text("Total: " + total(runtime, price, quantity), ChatFormatting.GOLD));
+            lines.add(ShopUi.text("Balance: " + ShopUi.money(runtime, balance(runtime)), ChatFormatting.GRAY));
+            listing.buybackBudget().ifPresent(budget -> lines.add(ShopUi.text(
+                    "Budget left: " + ShopUi.money(runtime, budget), ChatFormatting.GRAY)));
+            return lines;
+        }, screen -> sell(screen, terms, quantity));
     }
 
     private void sell(ShopConfirmScreen screen, ListingRecord terms, long quantity) {
@@ -253,10 +277,13 @@ final class MarketListingScreen extends ShopView {
                                 ShopUi.failDeposit(current, result.status());
                                 if (screen.isCurrent()) {
                                     active(runtime, listingId)
-                                            .filter(latest -> latest.buybackUnitPrice().isPresent())
+                                            .filter(latest -> latest.item().equals(terms.item())
+                                                    && latest.buybackUnitPrice().isPresent())
                                             .ifPresentOrElse(latest -> confirmSell(latest, quantity, Optional.of(
-                                                            "Terms changed, unit price is now " + ShopUi.money(runtime,
-                                                                    latest.buybackUnitPrice().getAsLong()))),
+                                                            latest.buybackUnitPrice().getAsLong() == price
+                                                                    ? "The listing changed, confirm again"
+                                                                    : "Price changed to " + perItem(runtime,
+                                                                            latest.buybackUnitPrice().getAsLong()))),
                                                     this::show);
                                 }
                             }
@@ -264,5 +291,26 @@ final class MarketListingScreen extends ShopView {
                         }
                     });
         });
+    }
+
+    /** Items the player has, the budget can pay for and the stock has room for. */
+    private record SellLimits(long owned, long affordable, long room) {
+        long max() {
+            return Math.min(owned, Math.min(affordable, room));
+        }
+
+        Optional<String> problem(long quantity) {
+            if (quantity > owned) {
+                return Optional.of("Unavailable: you have " + (owned == 0 ? "none" : "only " + owned));
+            }
+            if (quantity > affordable) {
+                return Optional.of("Unavailable: the buyback budget "
+                        + (affordable == 0 ? "is used up" : "covers only " + affordable));
+            }
+            if (quantity > room) {
+                return Optional.of("Unavailable: the shop " + (room == 0 ? "is full" : "takes at most " + room));
+            }
+            return Optional.empty();
+        }
     }
 }

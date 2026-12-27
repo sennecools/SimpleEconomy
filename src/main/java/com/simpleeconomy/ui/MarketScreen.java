@@ -185,19 +185,14 @@ public final class MarketScreen extends ShopView {
     }
 
     private ItemStack icon(EconomyRuntime runtime, MarketView view, ListingRecord listing) {
-        List<Component> lore = new ArrayList<>();
-        lore.add(ShopUi.text("Price: " + ShopUi.money(runtime, listing.unitPrice()) + " each", ChatFormatting.GOLD));
-        boolean empty = listing.stock().isPresent() && listing.stock().getAsLong() == 0;
-        lore.add(ShopUi.text("Stock: " + ShopUi.stock(listing), empty ? ChatFormatting.RED : ChatFormatting.GRAY));
-        listing.buybackUnitPrice().ifPresent(price ->
-                lore.add(ShopUi.text("Buys at: " + ShopUi.money(runtime, price), ChatFormatting.GREEN)));
-        view.shop(listing.shopId()).ifPresent(shop -> lore.add(ShopUi.text(
+        List<Component> details = new ArrayList<>();
+        view.shop(listing.shopId()).ifPresent(shop -> details.add(ShopUi.text(
                 "Shop: " + shop.name() + " (" + ShopUi.seller(runtime, shop) + ")", ChatFormatting.GRAY)));
         if (ShopUi.featured(runtime, listing)) {
-            lore.add(ShopUi.text("Featured", ChatFormatting.LIGHT_PURPLE));
+            details.add(ShopUi.text("Featured", ChatFormatting.LIGHT_PURPLE));
         }
-        lore.add(ShopUi.text("Click to view", ChatFormatting.YELLOW));
-        return ShopUi.item(player, listing.item(), listing.displayName(), listing.stock().orElse(1), lore);
+        details.add(ShopUi.text("Click to view", ChatFormatting.YELLOW));
+        return ShopUi.listingIcon(runtime, player, listing, details);
     }
 
     private void openListing(UUID listingId) {
