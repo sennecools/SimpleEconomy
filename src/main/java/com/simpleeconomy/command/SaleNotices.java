@@ -34,6 +34,9 @@ final class SaleNotices {
     interface Host {
         boolean online(UUID seller);
 
+        /** Whether the seller wants to hear about sales; only for a seller who is online. */
+        boolean wants(UUID seller);
+
         void tell(UUID seller, String message);
 
         CompletableFuture<MarketResult<List<SaleNotice>>> claim(UUID seller);
@@ -68,6 +71,11 @@ final class SaleNotices {
             public boolean online(UUID seller) {
                 ServerPlayer player = server.getPlayerList().getPlayer(seller);
                 return player != null && !player.hasDisconnected();
+            }
+
+            @Override
+            public boolean wants(UUID seller) {
+                return NoticePreferences.wants(server.getPlayerList().getPlayer(seller), NoticePreferences.SALES);
             }
 
             @Override
@@ -106,12 +114,17 @@ final class SaleNotices {
             if (seller.claiming || now < seller.notBefore) {
                 continue;
             }
-            if (seller.due && host.online(entry.getKey())) {
+            // A claim deletes the stored sales, so a seller who switched them off is never claimed for.
+            if (seller.due && listening(entry.getKey())) {
                 claim(entry.getKey(), seller);
             } else {
                 entries.remove();
             }
         }
+    }
+
+    private boolean listening(UUID id) {
+        return host.online(id) && host.wants(id);
     }
 
     /** From now on a claimed list goes back to storage, because nobody would read the message any more. */
@@ -144,7 +157,7 @@ final class SaleNotices {
     private void claimed(UUID id, Seller seller, boolean afterJoin, List<SaleNotice> notices) {
         if (notices.isEmpty()) {
             seller.claiming = false;
-        } else if (stopping || seller.joined || !host.online(id)) {
+        } else if (stopping || seller.joined || !listening(id)) {
             restore(id, seller, notices);
         } else {
             seller.claiming = false;

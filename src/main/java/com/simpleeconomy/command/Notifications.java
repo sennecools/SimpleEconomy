@@ -49,9 +49,9 @@ final class Notifications {
         onServerThread(() -> {
             switch (event) {
                 case MarketEvent.Sale sale -> saleNotices.sold(sale.seller());
-                case MarketEvent.BuyOrderFilled filled -> online(filled.buyer(), player -> Feedback.success(player,
-                        Component.literal("Your buy order received " + filled.quantity() + "x " + filled.displayName()
-                                + ". Collect it in /inbox.")));
+                case MarketEvent.BuyOrderFilled filled -> listening(filled.buyer(), NoticePreferences.ORDERS, player ->
+                        Feedback.success(player, Component.literal("Your buy order received " + filled.quantity() + "x "
+                                + filled.displayName() + ". Collect it in /inbox.")));
             }
         });
     }
@@ -59,7 +59,7 @@ final class Notifications {
     void inbox(InboxEvent event) {
         onServerThread(() -> {
             switch (event) {
-                case InboxEvent.ItemsAdded added -> online(added.account(), player ->
+                case InboxEvent.ItemsAdded added -> listening(added.account(), NoticePreferences.INBOX, player ->
                         Feedback.actionBar(player, Component.literal("New items in your /inbox")));
             }
         });
@@ -69,6 +69,14 @@ final class Notifications {
         mainThread.execute(() -> {
             if (server.isSameThread()) {
                 task.run();
+            }
+        });
+    }
+
+    private void listening(UUID id, String kind, Consumer<ServerPlayer> action) {
+        online(id, player -> {
+            if (NoticePreferences.wants(player, kind)) {
+                action.accept(player);
             }
         });
     }

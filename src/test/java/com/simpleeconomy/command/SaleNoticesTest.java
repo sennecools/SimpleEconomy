@@ -41,6 +41,7 @@ class SaleNoticesTest {
     /** Stored rows leave on a claim and return on a restore, as in the database. */
     private static final class FakeHost implements SaleNotices.Host {
         private final Set<UUID> online = new HashSet<>();
+        private final Set<UUID> switchedOff = new HashSet<>();
         private final Map<UUID, List<SaleNotice>> stored = new HashMap<>();
         private final Queue<MarketStatus> claimProblems = new ArrayDeque<>();
         private final Queue<MarketStatus> restoreProblems = new ArrayDeque<>();
@@ -52,6 +53,14 @@ class SaleNoticesTest {
         @Override
         public boolean online(UUID seller) {
             return online.contains(seller);
+        }
+
+        @Override
+        public boolean wants(UUID seller) {
+            if (!online(seller)) {
+                throw new IllegalStateException("the choice of an offline seller is not known");
+            }
+            return !switchedOff.contains(seller);
         }
 
         @Override
@@ -463,6 +472,129 @@ class SaleNoticesTest {
 
         assertEquals(List.of(new Told(seller, OAK_NEWS), new Told(other, STONE_NEWS)), host.told);
         assertStored(DIRT);
+    }
+
+    @Test
+    void switchedOffSalesStayStoredUntilTheFirstSaleAfterSwitchingOn() {
+        host.online.add(seller);
+        host.switchedOff.add(seller);
+        sale(seller, OAK);
+        ticks(300);
+        sale(seller, STONE);
+        ticks(300);
+        assertEquals(List.of(), host.claims);
+        assertTold();
+        assertStored(OAK, STONE);
+
+        host.switchedOff.remove(seller);
+        ticks(300);
+        assertTold();
+        sale(seller, DIRT);
+        ticks(300);
+
+        assertTold(OAK_NEWS + "\n" + STONE_NEWS + "\n" + DIRT_NEWS);
+        assertStored();
+        assertEquals(1, host.claims.size());
+    }
+
+    @Test
+    void switchedOffSalesOfAnAbsenceComeWithTheFirstJoinAfterSwitchingOn() {
+        host.switchedOff.add(seller);
+        sale(seller, OAK);
+        join(seller);
+        ticks(300);
+        assertEquals(List.of(), host.claims);
+        assertStored(OAK);
+
+        host.online.remove(seller);
+        host.switchedOff.remove(seller);
+        join(seller);
+        ticks(300);
+
+        assertTold("While you were away: 1 sale, 16 items, +19 coins");
+        assertStored();
+    }
+
+    @Test
+    void switchingOffDuringThePauseKeepsTheWaitingSale() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        ticks(1);
+        sale(seller, STONE);
+        host.switchedOff.add(seller);
+
+        ticks(300);
+
+        assertTold(OAK_NEWS);
+        assertStored(STONE);
+        assertEquals(1, host.claims.size());
+    }
+
+    @Test
+    void switchingOffDuringAClaimPutsTheSalesBack() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        assertStored();
+        host.switchedOff.add(seller);
+        sale(seller, STONE);
+
+        ticks(300);
+        assertTold();
+        assertEquals(List.of(List.of(OAK)), host.restores);
+        assertStored(STONE, OAK);
+        assertEquals(1, host.claims.size());
+
+        host.switchedOff.remove(seller);
+        sale(seller, DIRT);
+        ticks(300);
+        assertTold(STONE_NEWS + "\n" + OAK_NEWS + "\n" + DIRT_NEWS);
+        assertStored();
+        assertEquals(1, host.restores.size());
+    }
+
+    @Test
+    void aBusyRestoreAfterSwitchingOffLosesNothing() {
+        host.restoreProblems.addAll(List.of(MarketStatus.BUSY, MarketStatus.BUSY));
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        host.switchedOff.add(seller);
+
+        ticks(300);
+
+        assertTold();
+        assertStored(OAK);
+        assertEquals(3, host.restores.size());
+    }
+
+    @Test
+    void switchingOffAndOnDuringAClaimStillTellsTheSaleOnce() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        host.switchedOff.add(seller);
+        host.switchedOff.remove(seller);
+
+        ticks(300);
+
+        assertTold(OAK_NEWS);
+        assertStored();
+        assertEquals(List.of(), host.restores);
+    }
+
+    @Test
+    void theChoiceOfOneSellerDoesNotSilenceAnother() {
+        UUID other = UUID.randomUUID();
+        host.online.addAll(List.of(seller, other));
+        host.switchedOff.add(seller);
+        sale(seller, OAK);
+        sale(other, STONE);
+
+        ticks(1);
+
+        assertEquals(List.of(new Told(other, STONE_NEWS)), host.told);
+        assertStored(OAK);
     }
 
     @Test

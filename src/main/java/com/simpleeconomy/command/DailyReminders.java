@@ -30,7 +30,8 @@ final class DailyReminders {
             if (entry.getValue() <= now) {
                 due.remove();
                 ServerPlayer player = runtime.server().getPlayerList().getPlayer(entry.getKey());
-                if (player != null && Permissions.check(player, Permissions.DAILY)) {
+                if (player != null && Permissions.check(player, Permissions.DAILY)
+                        && NoticePreferences.wants(player, NoticePreferences.DAILY_REWARD)) {
                     remind(runtime, player);
                 }
             }
@@ -44,7 +45,9 @@ final class DailyReminders {
                 return;
             }
             DailySettings settings = runtime.config().current().daily();
+            // Asked again, because the player can switch it off while the status is read.
             if (runtime.server().isSameThread() && !player.hasDisconnected()
+                    && NoticePreferences.wants(player, NoticePreferences.DAILY_REWARD)
                     && DailyRewardService.shouldRemind(status, settings)) {
                 Feedback.info(player, DailyReminder.message(DailyRewardService.nextStreak(status, settings)));
             }

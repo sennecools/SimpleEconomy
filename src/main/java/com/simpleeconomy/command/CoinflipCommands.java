@@ -121,6 +121,7 @@ final class CoinflipCommands {
                         .withStyle(ChatFormatting.RED)));
         challenge.target()
                 .map(id -> runtime.server().getPlayerList().getPlayer(id))
+                .filter(target -> NoticePreferences.wants(target, NoticePreferences.COINFLIP_INVITE))
                 .ifPresent(target -> Feedback.info(target,
                         Component.literal(creator.getScoreboardName() + " challenged you to a coinflip for "
                                         + stake + ". ")

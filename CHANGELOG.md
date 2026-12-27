@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.0
+
+- With Better-UI 3.6.0 or newer you can choose which messages you get, under **Notifications** in its options. There is
+  a switch for shop sales, buy orders, new items in your inbox, the daily reward reminder and coinflip invites.
+  Everything is on until you turn it off.
+- Sales you were not told about are not lost. Your coins arrive as always, `/transactions` lists every sale, and after
+  you turn the messages back on you get the total at your next sale or the next time you join.
+- Items still go to your `/inbox`, and the message at login that items are waiting there always stays. So do messages
+  about payments and refunds, and replies to your own commands and clicks.
+
 ## 2.2.0
 
 **Back up your world first.** The first start updates the database, and 2.0.0 and 2.1.0 cannot open it afterwards. A copy
