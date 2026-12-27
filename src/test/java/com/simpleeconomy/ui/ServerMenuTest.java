@@ -1,36 +1,23 @@
 package com.simpleeconomy.ui;
 
-import com.mojang.authlib.GameProfile;
-import net.minecraft.SharedConstants;
+import com.simpleeconomy.ui.MenuTestKit.TestPlayer;
 import net.minecraft.network.chat.Component;
-import net.minecraft.server.Bootstrap;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ClientInformation;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
-import net.minecraft.world.MenuProvider;
-import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-//? if >=1.21.5 {
-/*import net.minecraft.world.entity.EntityEquipment;
-*///?}
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.OptionalInt;
 
+import static com.simpleeconomy.ui.MenuTestKit.assertGivesNothing;
+import static com.simpleeconomy.ui.MenuTestKit.assertStack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -51,8 +38,7 @@ class ServerMenuTest {
 
     @BeforeAll
     static void bootstrapMinecraft() {
-        SharedConstants.tryDetectVersion();
-        Bootstrap.bootStrap();
+        MenuTestKit.bootstrap();
     }
 
     @BeforeEach
@@ -155,7 +141,7 @@ class ServerMenuTest {
     void mergingSkipsAMatchingIcon() {
         ItemStack offered = new ItemStack(Items.DIAMOND, 7);
 
-        assertFalse(new Merger(menu).merge(offered, SIZE));
+        assertFalse(MenuTestKit.merge(menu, offered, SIZE));
         assertStack(Items.DIAMOND, 7, offered);
         assertDisplay(menu, view);
     }
@@ -184,13 +170,13 @@ class ServerMenuTest {
                     menu.clicked(index, button, type, player);
                     String click = type + " button " + button + " on " + index;
                     assertTrue(menu.getCarried().isEmpty(), click);
-                    assertContents(before, click);
+                    player.assertContents(before, click);
                     assertDisplay(menu, view);
                 }
             }
             if (index >= 0) {
                 assertGivesNothing("quickMoveStack", menu.quickMoveStack(player, index));
-                assertContents(before, "quick move of " + index);
+                player.assertContents(before, "quick move of " + index);
             }
         }
         assertDisplay(menu, view);
@@ -208,7 +194,7 @@ class ServerMenuTest {
             }
         }
         assertStack(Items.DIAMOND, 5, menu.getCarried());
-        assertContents(before, "clicks with a carried stack");
+        player.assertContents(before, "clicks with a carried stack");
         assertDisplay(menu, view);
     }
 
@@ -262,7 +248,7 @@ class ServerMenuTest {
         assertNotSame(menu, player.containerMenu);
         assertDisplay((ServerMenu) player.containerMenu, next);
         assertEquals(1, view.closed);
-        assertContents(before, "replacement");
+        player.assertContents(before, "replacement");
         for (int index = 0; index < next.rows() * 9; index++) {
             assertFalse(player.containerMenu.getSlot(index).mayPickup(player));
         }
@@ -287,7 +273,7 @@ class ServerMenuTest {
         menu.removed(player);
 
         assertEquals(1, view.closed);
-        assertContents(before, "close");
+        player.assertContents(before, "close");
         assertTrue(menu.getCarried().isEmpty());
         assertGivesNothing("remove after close", menu.getSlot(ICON).remove(1));
     }
@@ -311,14 +297,6 @@ class ServerMenuTest {
         }
     }
 
-    private void assertContents(List<ItemStack> expected, String after) {
-        List<ItemStack> actual = player.contents();
-        for (int slot = 0; slot < expected.size(); slot++) {
-            assertTrue(ItemStack.matches(expected.get(slot), actual.get(slot)),
-                    "inventory slot " + slot + " after " + after + ": " + actual.get(slot));
-        }
-    }
-
     private static void assertDisplay(ServerMenu menu, TestView view) {
         for (int slot = 0; slot < view.rows() * 9; slot++) {
             ItemStack shown = menu.getSlot(slot).getItem();
@@ -330,15 +308,6 @@ class ServerMenuTest {
                 assertTrue(shown.isEmpty(), "slot " + slot + " shows " + shown);
             }
         }
-    }
-
-    private static void assertStack(Item item, int count, ItemStack actual) {
-        assertTrue(actual.is(item), "expected " + item + " but got " + actual);
-        assertEquals(count, actual.getCount());
-    }
-
-    private static void assertGivesNothing(String action, ItemStack stack) {
-        assertTrue(stack.isEmpty(), action + " gave " + stack);
     }
 
     private static final class TestView implements MenuView {
@@ -391,98 +360,6 @@ class ServerMenuTest {
         @Override
         public void closed(ServerPlayer viewer) {
             closed++;
-        }
-    }
-
-    private static final class Merger extends AbstractContainerMenu {
-        private Merger(ServerMenu menu) {
-            super(null, 1);
-            slots.addAll(menu.slots);
-        }
-
-        private boolean merge(ItemStack stack, int end) {
-            return moveItemStackTo(stack, 0, end, false);
-        }
-
-        @Override
-        public ItemStack quickMoveStack(Player viewer, int index) {
-            return ItemStack.EMPTY;
-        }
-
-        @Override
-        public boolean stillValid(Player viewer) {
-            return true;
-        }
-    }
-
-    // Allocated without its constructor, which needs a running server.
-    private static final class TestPlayer extends ServerPlayer {
-        private Inventory inventory;
-        private boolean dead;
-        private boolean gone;
-
-        private TestPlayer(MinecraftServer server, ServerLevel level, GameProfile profile, ClientInformation information) {
-            super(server, level, profile, information);
-        }
-
-        private static TestPlayer create() throws ReflectiveOperationException {
-            Field field = Unsafe.class.getDeclaredField("theUnsafe");
-            field.setAccessible(true);
-            TestPlayer player = (TestPlayer) ((Unsafe) field.get(null)).allocateInstance(TestPlayer.class);
-            //? if >=1.21.5 {
-            /*player.inventory = new Inventory(player, new EntityEquipment());
-            *///?} else {
-            player.inventory = new Inventory(player);
-            //?}
-            return player;
-        }
-
-        private List<ItemStack> contents() {
-            List<ItemStack> stacks = new ArrayList<>();
-            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
-                stacks.add(inventory.getItem(slot).copy());
-            }
-            return stacks;
-        }
-
-        @Override
-        public OptionalInt openMenu(MenuProvider provider) {
-            if (containerMenu != null) {
-                containerMenu.removed(this);
-            }
-            containerMenu = provider.createMenu(1, inventory, this);
-            return OptionalInt.of(1);
-        }
-
-        @Override
-        public Inventory getInventory() {
-            return inventory;
-        }
-
-        @Override
-        public boolean isAlive() {
-            return !dead;
-        }
-
-        @Override
-        public boolean hasDisconnected() {
-            return gone;
-        }
-
-        // Entity compares and hashes by an id that this instance does not have.
-        @Override
-        public boolean equals(Object other) {
-            return this == other;
-        }
-
-        @Override
-        public int hashCode() {
-            return System.identityHashCode(this);
-        }
-
-        @Override
-        public String toString() {
-            return "TestPlayer";
         }
     }
 }
