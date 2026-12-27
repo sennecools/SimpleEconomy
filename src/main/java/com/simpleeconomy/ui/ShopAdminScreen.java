@@ -111,13 +111,8 @@ final class ShopAdminScreen extends ShopView {
         List<ListingRecord> visible = pageOf(listings, page, PAGE_SIZE);
         for (int slot = 0; slot < visible.size(); slot++) {
             ListingRecord listing = visible.get(slot);
-            List<Component> lore = new ArrayList<>();
-            lore.add(ShopUi.text("Price: " + ShopUi.money(runtime, listing.unitPrice()), ChatFormatting.GOLD));
-            lore.add(ShopUi.text("Stock: " + ShopUi.stock(listing), ChatFormatting.GRAY));
-            listing.buybackUnitPrice().ifPresent(price ->
-                    lore.add(ShopUi.text("Buys at: " + ShopUi.money(runtime, price), ChatFormatting.GREEN)));
-            lore.add(ShopUi.text("Click to edit", ChatFormatting.YELLOW));
-            button(slot, ShopUi.item(player, listing.item(), listing.displayName(), listing.stock().orElse(1), lore),
+            button(slot, ShopUi.listingIcon(runtime, player, listing,
+                            List.of(ShopUi.text("Click to edit", ChatFormatting.YELLOW))),
                     click -> ShopAdminListingScreen.edit(player, listing, this::show));
         }
         button(47, ShopUi.button(Items.EMERALD, ShopUi.text("Add listing", ChatFormatting.GREEN)),

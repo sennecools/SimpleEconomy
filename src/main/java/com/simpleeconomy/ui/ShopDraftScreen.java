@@ -10,7 +10,11 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 abstract class ShopDraftScreen extends ShopView {
     private static final long[] PRESETS = {1, 16, 64};
@@ -20,7 +24,9 @@ abstract class ShopDraftScreen extends ShopView {
     String displayName = "";
     MarketCategory category = MarketCategory.MISC;
     long quantity = 1;
+    // Price of one purchase; a buy order always has one item per purchase.
     long unitPrice;
+    long bundleSize = 1;
 
     ShopDraftScreen(ServerPlayer player, Runnable back) {
         super(player);
@@ -48,14 +54,26 @@ abstract class ShopDraftScreen extends ShopView {
     void itemSelected(ItemStack stack) {
     }
 
+    final ListingText terms(EconomyRuntime runtime, OptionalLong stock) {
+        return ShopUi.draftText(runtime, unitPrice, bundleSize, stock);
+    }
+
     final void itemSlot(int slot, long amount) {
+        itemSlot(slot, lore -> ShopUi.item(player, item, displayName, amount, lore));
+    }
+
+    final void itemSlot(int slot, ListingText terms) {
+        itemSlot(slot, lore -> ShopUi.bundleIcon(player, item, displayName, terms, lore));
+    }
+
+    private void itemSlot(int slot, Function<List<Component>, ItemStack> chosen) {
         if (item == null) {
             set(slot, ShopUi.button(Items.LIGHT_GRAY_STAINED_GLASS_PANE,
                     ShopUi.text("Choose an item", ChatFormatting.YELLOW),
                     ShopUi.text("Click one in your inventory", ChatFormatting.GRAY)));
         } else {
-            set(slot, ShopUi.item(player, item, displayName, amount,
-                    List.of(ShopUi.text("Click another inventory item to change", ChatFormatting.GRAY))));
+            set(slot, chosen.apply(List.of(
+                    ShopUi.text("Click another inventory item to change", ChatFormatting.GRAY))));
         }
     }
 
@@ -70,14 +88,62 @@ abstract class ShopDraftScreen extends ShopView {
     }
 
     final void priceButton(int slot, EconomyRuntime runtime) {
-        Component name = ShopUi.text(unitPrice > 0 ? "Unit price: " + ShopUi.money(runtime, unitPrice) : "Set unit price",
-                ChatFormatting.GOLD);
-        button(slot, ShopUi.button(Items.SUNFLOWER, name, ShopUi.text("Click to type a price", ChatFormatting.GRAY)),
-                click -> promptMoney(runtime, "Unit price", unitPrice, runtime.config().current().market().maxUnitPrice(),
+        priceButton(slot, runtime, "Price per item: " + (unitPrice > 0 ? ShopUi.money(runtime, unitPrice) : "not set"),
+                "Unit price", ShopUi.text("Click to type a price", ChatFormatting.GRAY));
+    }
+
+    final void priceButton(int slot, EconomyRuntime runtime, ListingText terms) {
+        priceButton(slot, runtime, terms.priceLabel(), terms.pricePrompt(),
+                ShopUi.text("What a buyer pays each time", ChatFormatting.GRAY),
+                ShopUi.text("Click to type a price", ChatFormatting.GRAY));
+    }
+
+    private void priceButton(int slot, EconomyRuntime runtime, String label, String prompt, Component... lore) {
+        button(slot, ShopUi.button(Items.SUNFLOWER, ShopUi.text(label, ChatFormatting.GOLD), lore),
+                click -> promptMoney(runtime, prompt, unitPrice, runtime.config().current().market().maxUnitPrice(),
                         value -> {
                             unitPrice = value;
                             show();
                         }));
+    }
+
+    final void bundleButton(int slot, EconomyRuntime runtime, ListingText terms) {
+        button(slot, ShopUi.button(Items.NAME_TAG, ShopUi.text(terms.bundleLabel(), ChatFormatting.AQUA),
+                        ShopUi.text("What a buyer gets each time", ChatFormatting.GRAY),
+                        ShopUi.text("Click to type a number", ChatFormatting.GRAY)),
+                click -> promptNumber(terms.bundlePrompt(), bundleSize,
+                        runtime.config().current().market().maxListingStock(), value -> {
+                            bundleSize = value;
+                            show();
+                        }));
+    }
+
+    final List<String> missingChoices() {
+        List<String> missing = new ArrayList<>();
+        if (item == null) {
+            missing.add("Choose an item in your inventory");
+        }
+        if (unitPrice <= 0) {
+            missing.add("Set a price per purchase");
+        }
+        return missing;
+    }
+
+    final void submitButton(int slot, String label, List<String> problems, Supplier<List<Component>> summary, Runnable action) {
+        if (pending()) {
+            set(slot, ShopUi.button(Items.CLOCK, ShopUi.text("Processing...", ChatFormatting.YELLOW)));
+        } else if (!problems.isEmpty()) {
+            set(slot, ShopUi.button(Items.GRAY_CONCRETE, ShopUi.text(label, ChatFormatting.GRAY),
+                    problems.stream().map(line -> ShopUi.text(line, ChatFormatting.RED)).toArray(Component[]::new)));
+        } else {
+            button(slot, ShopUi.button(Items.LIME_CONCRETE, ShopUi.text(label, ChatFormatting.GREEN),
+                    summary.get().toArray(Component[]::new)), click -> action.run());
+        }
+    }
+
+    static ItemStack unavailable(String label, String reason) {
+        return ShopUi.button(Items.GRAY_DYE, ShopUi.text(label, ChatFormatting.GRAY),
+                ShopUi.text("Unavailable: " + reason, ChatFormatting.RED));
     }
 
     final void quantityButtons(int firstSlot, long max, boolean offerAll) {
@@ -91,16 +157,16 @@ abstract class ShopDraftScreen extends ShopView {
             button(firstSlot + 4, ShopUi.button(Items.NAME_TAG,
                             ShopUi.text("Quantity: " + quantity, ChatFormatting.WHITE),
                             ShopUi.text("Click to type an amount", ChatFormatting.GRAY)),
-                    click -> promptNumber("Quantity", max, value -> {
+                    click -> promptNumber("Quantity", Math.min(quantity, max), max, value -> {
                         quantity = value;
                         show();
                     }));
         }
     }
 
-    private void quantityButton(int slot, long value, String label, long max) {
+    final void quantityButton(int slot, long value, String label, long max) {
         if (value < 1 || value > max) {
-            set(slot, ShopUi.button(Items.GRAY_DYE, ShopUi.text(label + " unavailable", ChatFormatting.GRAY)));
+            set(slot, unavailable(label, "at most " + ListingText.itemCount(Math.max(0, max))));
             return;
         }
         button(slot, ShopUi.button(quantity == value ? Items.LIME_DYE : Items.PAPER,

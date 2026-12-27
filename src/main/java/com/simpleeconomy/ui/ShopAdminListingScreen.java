@@ -9,6 +9,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Items;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
@@ -44,7 +46,8 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
         item = listing.item();
         displayName = listing.displayName();
         category = listing.category();
-        unitPrice = listing.unitPrice();
+        unitPrice = listing.price();
+        bundleSize = listing.bundleSize();
         revision = listing.revision();
         stock = listing.stock();
         buybackPrice = listing.buybackUnitPrice();
@@ -70,36 +73,43 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
 
     @Override
     void render(EconomyRuntime runtime) {
-        itemSlot(4, 1);
-        priceButton(19, runtime);
-        stockButton(runtime);
+        ListingText terms = terms(runtime, stock);
+        itemSlot(4, terms);
+        priceButton(19, runtime, terms);
+        stockButton(runtime, terms);
+        bundleButton(22, runtime, terms);
         buybackButton(runtime);
         budgetButton(runtime);
         categoryButton(31);
         backButton(36, back);
-        if (pending()) {
-            set(40, ShopUi.button(Items.CLOCK, ShopUi.text("Processing...", ChatFormatting.YELLOW)));
-        } else if (item == null || unitPrice <= 0) {
-            set(40, ShopUi.button(Items.GRAY_CONCRETE, ShopUi.text("Choose an item and price", ChatFormatting.GRAY)));
-        } else {
-            button(40, ShopUi.button(Items.LIME_CONCRETE, ShopUi.text("Save listing", ChatFormatting.GREEN)),
-                    click -> save(runtime));
-        }
+        submitButton(40, "Save listing", problems(),
+                () -> List.of(ShopUi.text(terms.offerSentence(), ChatFormatting.GOLD)), () -> save(runtime));
         listingId.ifPresent(id -> button(44, ShopUi.button(Items.TNT, ShopUi.text("Remove listing", ChatFormatting.RED)),
                 click -> confirmRemove(id)));
     }
 
-    private void stockButton(EconomyRuntime runtime) {
-        String value = stock.isPresent() ? Long.toString(stock.getAsLong()) : "Unlimited";
-        button(21, ShopUi.button(Items.BARREL, ShopUi.text("Stock: " + value, ChatFormatting.WHITE),
-                ShopUi.text("Left: set a limit", ChatFormatting.GRAY),
-                ShopUi.text("Right: unlimited", ChatFormatting.GRAY)), click -> {
+    private List<String> problems() {
+        List<String> problems = missingChoices();
+        if (unitPrice > 0 && buybackPrice.isPresent() && buybackPrice.getAsLong() > unitPrice / bundleSize) {
+            problems.add("Buyback pays more for " + ListingText.itemCount(bundleSize) + " than the price");
+        }
+        return problems;
+    }
+
+    private void stockButton(EconomyRuntime runtime, ListingText terms) {
+        List<Component> lore = new ArrayList<>();
+        terms.restLine().ifPresent(line -> lore.add(ShopUi.text(line, ChatFormatting.RED)));
+        lore.add(ShopUi.text("Left: set a limit", ChatFormatting.GRAY));
+        lore.add(ShopUi.text("Right: unlimited", ChatFormatting.GRAY));
+        button(21, ShopUi.button(Items.BARREL, ShopUi.text(terms.stockLine(), ChatFormatting.WHITE),
+                lore.toArray(Component[]::new)), click -> {
             if (click.kind() == ClickKind.RIGHT) {
                 stock = OptionalLong.empty();
                 stockEdited = true;
                 refresh();
             } else {
-                promptNumber("Stock", runtime.config().current().market().maxListingStock(), amount -> {
+                long max = runtime.config().current().market().maxListingStock();
+                promptNumber("Stock", Math.max(1, stock.orElse(1)), max, amount -> {
                     stock = OptionalLong.of(amount);
                     stockEdited = true;
                     show();
@@ -109,7 +119,7 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
     }
 
     private void buybackButton(EconomyRuntime runtime) {
-        String value = buybackPrice.isPresent() ? ShopUi.money(runtime, buybackPrice.getAsLong()) : "Off";
+        String value = buybackPrice.isPresent() ? ShopUi.money(runtime, buybackPrice.getAsLong()) + " per item" : "Off";
         button(23, ShopUi.button(Items.GOLD_INGOT, ShopUi.text("Buyback price: " + value, ChatFormatting.GREEN),
                 ShopUi.text("Left: set a price", ChatFormatting.GRAY),
                 ShopUi.text("Right: turn off", ChatFormatting.GRAY)), click -> {
@@ -155,7 +165,7 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
         OptionalLong newBudget = buybackPrice.isEmpty() ? OptionalLong.empty()
                 : budgetEdited ? budget : latest.map(ListingRecord::buybackBudget).orElse(budget);
         submit(runtime.market().upsertAdminListing(player.getUUID(), shopId, listingId, revision, item, displayName,
-                category, newStock, unitPrice, buybackPrice, newBudget), (current, result) -> {
+                category, newStock, unitPrice, bundleSize, buybackPrice, newBudget), (current, result) -> {
             if (result.status() == MarketStatus.SUCCESS) {
                 Feedback.success(current, ShopUi.text("Listing saved", ChatFormatting.GREEN));
                 if (isCurrent()) {
