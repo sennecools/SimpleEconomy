@@ -1,5 +1,6 @@
 package com.simpleeconomy.market;
 
+import com.simpleeconomy.config.MarketSettings;
 import com.simpleeconomy.economy.SystemAccounts;
 import com.simpleeconomy.inventory.ItemKey;
 import org.junit.jupiter.api.AfterEach;
@@ -11,11 +12,19 @@ import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,6 +35,7 @@ class MarketServiceTest {
     private static final ItemKey DIAMOND = new ItemKey("minecraft:diamond", "{count:1,id:\"minecraft:diamond\"}", 3955);
     private static final ItemKey STONE = new ItemKey("minecraft:stone", "{count:1,id:\"minecraft:stone\"}", 3955);
     private static final long PRICE = 1_000;
+    private static final long WRAPS_TO_TWO = 6_148_914_691_236_517_206L;
 
     @TempDir
     Path dir;
@@ -34,6 +44,7 @@ class MarketServiceTest {
     private MarketService market;
     private final UUID sellerId = UUID.randomUUID();
     private final UUID buyerId = UUID.randomUUID();
+    private final UUID adminId = UUID.randomUUID();
     private FakeSeller seller;
 
     @BeforeEach
@@ -62,6 +73,75 @@ class MarketServiceTest {
                 price).join();
         assertEquals(MarketStatus.SUCCESS, result.status());
         return result.value().orElseThrow();
+    }
+
+    private ListingRecord listBundle(ItemKey item, long quantity, long price, long bundleSize) {
+        seller.give(item, quantity);
+        MarketResult<ListingRecord> result = market.createListing(seller, item, "Diamond", MarketCategory.MISC, quantity,
+                price, bundleSize).join();
+        assertEquals(MarketStatus.SUCCESS, result.status());
+        return result.value().orElseThrow();
+    }
+
+    private ListingRecord adminBundle(UUID shopId, OptionalLong stock, long price, long bundleSize, OptionalLong buyback) {
+        MarketResult<ListingRecord> result = market.upsertAdminListing(adminId, shopId, Optional.empty(), 0, DIAMOND,
+                "Diamond", MarketCategory.MISC, stock, price, bundleSize, buyback, OptionalLong.empty()).join();
+        assertEquals(MarketStatus.SUCCESS, result.status());
+        return result.value().orElseThrow();
+    }
+
+    private ListingRecord current(ListingRecord listing) {
+        return market.view().listing(listing.listingId()).orElseThrow();
+    }
+
+    /** Buys on the terms in {@code seen}, as a menu opened at that moment would. */
+    private CompletableFuture<MarketResult<Purchase>> buy(UUID buyer, ListingRecord seen, long purchases, UUID requestId) {
+        return market.purchase(buyer, seen.listingId(), seen.revision(), seen.price(), seen.bundleSize(), purchases,
+                requestId);
+    }
+
+    private MarketStatus buyStatus(ListingRecord seen, long purchases) {
+        return buy(buyerId, seen, purchases, UUID.randomUUID()).join().status();
+    }
+
+    private void limits(long maxPrice, long maxStock) {
+        kit.market(m -> new MarketSettings(m.salesTaxBps(), m.baseSlots(), m.maxExtraSlots(), m.extraSlotPrice(),
+                m.featuredPrice(), m.featuredDurationSeconds(), m.maxFeaturedListings(), maxPrice, maxStock,
+                m.maxShopNameLength(), m.buyOrdersEnabled(), m.maxOpenBuyOrders()));
+    }
+
+    private long noticeRows() throws Exception {
+        return kit.count("SELECT COUNT(*) FROM sale_notices");
+    }
+
+    private List<MarketService.SaleNotice> claim(UUID account) {
+        MarketResult<List<MarketService.SaleNotice>> result = market.claimSaleNotices(account).join();
+        assertEquals(MarketStatus.SUCCESS, result.status());
+        return result.value().orElseThrow();
+    }
+
+    private static MarketService.SaleNotice notice(ListingRecord listing, UUID buyer, Optional<String> name, long sales,
+            long items, long income) {
+        return new MarketService.SaleNotice(listing.listingId(), listing.displayName(), buyer, name, sales, items, income,
+                MarketTestKit.START.toEpochMilli());
+    }
+
+    private static <T> List<T> race(List<Supplier<CompletableFuture<T>>> calls) throws Exception {
+        CyclicBarrier start = new CyclicBarrier(calls.size());
+        List<T> results = new ArrayList<>();
+        try (ExecutorService threads = Executors.newFixedThreadPool(calls.size())) {
+            List<Future<T>> running = new ArrayList<>();
+            for (Supplier<CompletableFuture<T>> call : calls) {
+                running.add(threads.submit(() -> {
+                    start.await(10, TimeUnit.SECONDS);
+                    return call.get().get(10, TimeUnit.SECONDS);
+                }));
+            }
+            for (Future<T> result : running) {
+                results.add(result.get());
+            }
+        }
+        return results;
     }
 
     @Test
@@ -178,26 +258,14 @@ class MarketServiceTest {
             kit.fund(buyer, 10_000);
             buyers.add(buyer);
         }
-        List<CompletableFuture<MarketResult<Purchase>>> futures = new ArrayList<>();
-        List<Thread> threads = new ArrayList<>();
+        List<Supplier<CompletableFuture<MarketStatus>>> calls = new ArrayList<>();
         for (UUID buyer : buyers) {
-            CompletableFuture<MarketResult<Purchase>> slot = new CompletableFuture<>();
-            futures.add(slot);
-            threads.add(Thread.ofPlatform().start(() -> market.purchase(buyer, listing.listingId(), 1, PRICE, 1,
-                    UUID.randomUUID()).whenComplete((r, e) -> {
-                        if (e != null) {
-                            slot.completeExceptionally(e);
-                        } else {
-                            slot.complete(r);
-                        }
-                    })));
+            calls.add(() -> market.purchase(buyer, listing.listingId(), 1, PRICE, 1, UUID.randomUUID())
+                    .thenApply(MarketResult::status));
         }
-        for (Thread thread : threads) {
-            thread.join();
-        }
-        long sold = futures.stream().map(CompletableFuture::join).filter(r -> r.status() == MarketStatus.SUCCESS).count();
-        long outOfStock = futures.stream().map(CompletableFuture::join)
-                .filter(r -> r.status() == MarketStatus.OUT_OF_STOCK).count();
+        List<MarketStatus> results = race(calls);
+        long sold = results.stream().filter(MarketStatus.SUCCESS::equals).count();
+        long outOfStock = results.stream().filter(MarketStatus.OUT_OF_STOCK::equals).count();
 
         assertEquals(5, sold);
         assertEquals(7, outOfStock);
@@ -223,9 +291,9 @@ class MarketServiceTest {
         assertEquals(MarketStatus.STALE_TERMS, buy.join().status());
         assertEquals(100_000, kit.balance(buyerId));
         ListingRecord current = market.view().listing(listing.listingId()).orElseThrow();
-        assertEquals(5 * PRICE, current.unitPrice());
+        assertEquals(5 * PRICE, current.price());
         assertEquals(MarketStatus.SUCCESS, market.purchase(buyerId, current.listingId(), current.revision(),
-                current.unitPrice(), 1, UUID.randomUUID()).join().status());
+                current.price(), 1, UUID.randomUUID()).join().status());
     }
 
     @Test
@@ -614,5 +682,545 @@ class MarketServiceTest {
         assertEquals(Optional.of(listing), after.listing(listing.listingId()));
         assertEquals(List.of(order), after.openBuyOrders());
         assertEquals(before.favorites(buyerId), after.favorites(buyerId));
+    }
+
+    @Test
+    void sizeOneBundleGivesTheSameResultAsAPerItemPurchase() throws Exception {
+        openShop();
+        ListingRecord old = list(DIAMOND, 10, PRICE);
+        ListingRecord single = listBundle(DIAMOND, 10, PRICE, 1);
+        kit.fund(buyerId, 100_000);
+        assertEquals(1, old.bundleSize());
+        assertEquals(OptionalLong.of(10), old.purchasesLeft());
+
+        Purchase before = market.purchase(buyerId, old.listingId(), 1, PRICE, 4, UUID.randomUUID()).join().value()
+                .orElseThrow();
+        Purchase after = buy(buyerId, single, 4, UUID.randomUUID()).join().value().orElseThrow();
+
+        assertEquals(List.of(4L, 4_000L, 200L), List.of(before.quantity(), before.totalPrice(), before.tax()));
+        assertEquals(List.of(4L, 4_000L, 200L), List.of(after.quantity(), after.totalPrice(), after.tax()));
+        assertEquals(current(old).stock(), current(single).stock());
+        assertEquals(current(old).totalSold(), current(single).totalSold());
+        assertEquals(current(old).revision(), current(single).revision());
+        assertEquals(List.of(new MarketEvent.Sale(sellerId, buyerId, old.listingId(), "Diamond", 4, 3_800),
+                new MarketEvent.Sale(sellerId, buyerId, single.listingId(), "Diamond", 4, 3_800)), kit.events);
+        assertEquals(92_000, kit.balance(buyerId));
+    }
+
+    @Test
+    void bundlePurchaseMultipliesTheBundlePriceAndFloorsTaxOnceOnTheTotal() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 60, 1_019, 16);
+        kit.fund(buyerId, 10_000);
+        long sink = kit.system(SystemAccounts.SINK);
+
+        Purchase purchase = buy(buyerId, listing, 3, UUID.randomUUID()).join().value().orElseThrow();
+
+        assertEquals(48, purchase.quantity());
+        assertEquals(3_057, purchase.totalPrice());
+        assertEquals(152, purchase.tax());
+        assertEquals(10_000 - 3_057, kit.balance(buyerId));
+        assertEquals(2_905, kit.balance(sellerId));
+        assertEquals(sink + 152, kit.system(SystemAccounts.SINK));
+        ListingRecord after = current(listing);
+        assertEquals(OptionalLong.of(12), after.stock());
+        assertEquals(48, after.totalSold());
+        assertEquals(1, after.revision());
+        assertEquals(48, kit.inbox(buyerId, "MARKET_PURCHASE"));
+        assertEquals(List.of(new MarketEvent.Sale(sellerId, buyerId, listing.listingId(), "Diamond", 48, 2_905)), kit.events);
+        assertEquals(60, kit.unitsInStorage(DIAMOND));
+    }
+
+    @Test
+    void bundleCheaperThanOneMinorUnitPerItemIsNeverRoundedToFree() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 128, 19, 64);
+        kit.fund(buyerId, 40);
+
+        Purchase purchase = buy(buyerId, listing, 1, UUID.randomUUID()).join().value().orElseThrow();
+        assertEquals(List.of(64L, 19L, 0L), List.of(purchase.quantity(), purchase.totalPrice(), purchase.tax()));
+        assertEquals(21, kit.balance(buyerId));
+        assertEquals(19, kit.balance(sellerId));
+
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));
+        assertEquals(2, kit.balance(buyerId));
+        assertEquals(38, kit.balance(sellerId));
+    }
+
+    @Test
+    void stockSmallerThanABundleIsSoldOutUntilRestockedAndStaysWithTheSeller() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 20, PRICE, 16);
+        kit.fund(buyerId, 100_000);
+        assertEquals(OptionalLong.of(1), listing.purchasesLeft());
+        assertFalse(listing.soldOut());
+
+        assertEquals(MarketStatus.OUT_OF_STOCK, buyStatus(listing, 2));
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));
+        ListingRecord rest = current(listing);
+        assertEquals(OptionalLong.of(4), rest.stock());
+        assertEquals(OptionalLong.of(0), rest.purchasesLeft());
+        assertTrue(rest.soldOut());
+        assertEquals(MarketStatus.OUT_OF_STOCK, buyStatus(rest, 1));
+        assertEquals(100_000 - PRICE, kit.balance(buyerId));
+        assertEquals(16, kit.inbox(buyerId, "MARKET_PURCHASE"));
+
+        seller.give(DIAMOND, 13);
+        assertEquals(MarketStatus.SUCCESS, market.restock(seller, listing.listingId(), 13).join().status());
+        assertEquals(OptionalLong.of(1), current(listing).purchasesLeft());
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));
+        assertEquals(OptionalLong.of(1), current(listing).stock());
+        assertEquals(MarketStatus.SUCCESS, market.removeListing(sellerId, listing.listingId(), 1).join().status());
+        assertEquals(1, kit.inbox(sellerId, "LISTING_REMOVED"));
+        assertEquals(33, kit.unitsInStorage(DIAMOND));
+    }
+
+    @Test
+    void createRefusesImpossibleBundleSizesAndLeavesTheItemsWithTheSeller() throws Exception {
+        openShop();
+        limits(1_000_000, 64);
+        seller.give(DIAMOND, 64);
+        Map<Long, MarketStatus> refused = Map.of(Long.MIN_VALUE, MarketStatus.INVALID, -1L, MarketStatus.INVALID,
+                0L, MarketStatus.INVALID, 17L, MarketStatus.INVALID, 65L, MarketStatus.LIMIT_EXCEEDED,
+                Long.MAX_VALUE, MarketStatus.LIMIT_EXCEEDED);
+        refused.forEach((size, status) -> assertEquals(status, market.createListing(seller, DIAMOND, "Diamond",
+                MarketCategory.MISC, 16, PRICE, size).join().status(), "bundle size " + size));
+        assertEquals(64, seller.count(DIAMOND));
+        assertEquals(0, kit.count("SELECT COUNT(*) FROM listings"));
+        assertEquals(MarketStatus.SUCCESS, market.createListing(seller, DIAMOND, "Diamond", MarketCategory.MISC, 16, PRICE,
+                16).join().status());
+    }
+
+    @Test
+    void itemCountOverflowIsRefusedEvenWhenItWrapsToASmallAmount() throws Exception {
+        limits(Long.MAX_VALUE, Long.MAX_VALUE);
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 5, 1, 3);
+        kit.fund(buyerId, 100_000);
+        assertEquals(2, 3 * WRAPS_TO_TWO);
+
+        assertEquals(MarketStatus.LIMIT_EXCEEDED, buyStatus(listing, WRAPS_TO_TWO));
+        assertEquals(MarketStatus.LIMIT_EXCEEDED, buyStatus(listing, Long.MAX_VALUE));
+        assertEquals(MarketStatus.INVALID, buyStatus(listing, 0));
+        assertEquals(MarketStatus.INVALID, buyStatus(listing, -1));
+
+        assertNothingSold(listing, 5);
+    }
+
+    @Test
+    void priceOverflowIsRefusedEvenWhenItWrapsToASmallAmount() throws Exception {
+        limits(Long.MAX_VALUE, 100_000);
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 64, WRAPS_TO_TWO, 16);
+        kit.fund(buyerId, 100_000);
+
+        assertEquals(2, 3 * listing.price());
+        assertEquals(MarketStatus.LIMIT_EXCEEDED, buyStatus(listing, 3));
+        assertEquals(MarketStatus.LIMIT_EXCEEDED, buyStatus(listing, 4));
+
+        assertNothingSold(listing, 64);
+    }
+
+    private void assertNothingSold(ListingRecord listing, long stock) throws Exception {
+        assertEquals(100_000, kit.balance(buyerId));
+        assertEquals(0, kit.balance(sellerId));
+        assertEquals(listing, current(listing));
+        assertEquals(OptionalLong.of(stock), current(listing).stock());
+        assertEquals(0, kit.inbox(buyerId, "MARKET_PURCHASE"));
+        assertEquals(0, noticeRows());
+        assertTrue(kit.events.isEmpty());
+    }
+
+    @Test
+    void lastBundleGoesToExactlyOneOfManyBuyers() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 31, PRICE, 16);
+        List<UUID> buyers = new ArrayList<>();
+        List<Supplier<CompletableFuture<MarketStatus>>> calls = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            UUID buyer = UUID.randomUUID();
+            kit.fund(buyer, 10_000);
+            buyers.add(buyer);
+            calls.add(() -> buy(buyer, listing, 1, UUID.randomUUID()).thenApply(MarketResult::status));
+        }
+
+        List<MarketStatus> results = race(calls);
+
+        assertEquals(1, results.stream().filter(MarketStatus.SUCCESS::equals).count());
+        assertEquals(11, results.stream().filter(MarketStatus.OUT_OF_STOCK::equals).count());
+        for (int i = 0; i < buyers.size(); i++) {
+            boolean won = results.get(i) == MarketStatus.SUCCESS;
+            assertEquals(won ? 10_000 - PRICE : 10_000, kit.balance(buyers.get(i)));
+            assertEquals(won ? 16 : 0, kit.inbox(buyers.get(i), "MARKET_PURCHASE"));
+        }
+        assertEquals(OptionalLong.of(15), current(listing).stock());
+        assertEquals(PRICE - 50, kit.balance(sellerId));
+        assertEquals(1, noticeRows());
+        assertEquals(31, kit.unitsInStorage(DIAMOND));
+    }
+
+    @Test
+    void changedTermsRaiseTheRevisionAndRefuseEveryStaleMenu() throws Exception {
+        openShop();
+        ListingRecord seen = list(DIAMOND, 64, PRICE);
+        kit.fund(buyerId, 100_000);
+        UUID id = seen.listingId();
+
+        ListingRecord bundled = market.changeTerms(sellerId, id, 1, PRICE, 16).join().value().orElseThrow();
+        assertEquals(List.of(2L, PRICE, 16L), List.of(bundled.revision(), bundled.price(), bundled.bundleSize()));
+        assertEquals(bundled, current(seen));
+        assertEquals(MarketStatus.STALE_TERMS, buyStatus(seen, 1));
+        assertEquals(MarketStatus.STALE_TERMS, market.purchase(buyerId, id, 2, PRICE, 1, 1, UUID.randomUUID()).join()
+                .status());
+        assertEquals(MarketStatus.STALE_TERMS, market.purchase(buyerId, id, 2, PRICE - 1, 16, 1, UUID.randomUUID()).join()
+                .status());
+        assertEquals(MarketStatus.STALE_TERMS, market.purchase(buyerId, id, 1, PRICE, 16, 1, UUID.randomUUID()).join()
+                .status());
+        assertEquals(MarketStatus.STALE_TERMS, market.purchase(buyerId, id, 2, PRICE, 1, UUID.randomUUID()).join()
+                .status());
+
+        assertEquals(MarketStatus.STALE_TERMS, market.changeTerms(sellerId, id, 1, PRICE, 8).join().status());
+        assertEquals(MarketStatus.NOT_OWNER, market.changeTerms(buyerId, id, 2, PRICE, 8).join().status());
+        assertEquals(MarketStatus.INVALID, market.changeTerms(sellerId, id, 2, PRICE, 0).join().status());
+        assertEquals(MarketStatus.INVALID, market.changeTerms(sellerId, id, 2, 0, 8).join().status());
+        assertEquals(MarketStatus.LIMIT_EXCEEDED, market.changeTerms(sellerId, id, 2, PRICE,
+                kit.config.get().market().maxListingStock() + 1).join().status());
+        assertEquals(bundled, market.changeTerms(sellerId, id, 2, PRICE, 16).join().value().orElseThrow());
+        assertEquals(bundled, current(seen));
+
+        assertEquals(100_000, kit.balance(buyerId));
+        assertEquals(0, noticeRows());
+        assertEquals(MarketStatus.SUCCESS, buyStatus(bundled, 2));
+        assertEquals(32, kit.inbox(buyerId, "MARKET_PURCHASE"));
+        assertEquals(100_000 - 2 * PRICE, kit.balance(buyerId));
+    }
+
+    @Test
+    void perItemPriceChangeCannotRepriceABundle() throws Exception {
+        openShop();
+        ListingRecord bundled = listBundle(DIAMOND, 64, PRICE, 16);
+
+        assertEquals(MarketStatus.STALE_TERMS, market.changePrice(sellerId, bundled.listingId(), 1, 20).join().status());
+
+        assertEquals(bundled, current(bundled));
+    }
+
+    @Test
+    void editQueuedBeforeOrAfterAPurchaseSettlesOnOneSetOfTerms() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 64, PRICE, 16);
+        kit.fund(buyerId, 100_000);
+
+        CompletableFuture<MarketResult<Purchase>> first = buy(buyerId, listing, 1, UUID.randomUUID());
+        CompletableFuture<MarketResult<ListingRecord>> edit = market.changeTerms(sellerId, listing.listingId(), 1, 700, 8);
+        CompletableFuture<MarketResult<Purchase>> late = buy(buyerId, listing, 1, UUID.randomUUID());
+
+        assertEquals(16, first.join().value().orElseThrow().quantity());
+        assertEquals(MarketStatus.SUCCESS, edit.join().status());
+        assertEquals(MarketStatus.STALE_TERMS, late.join().status());
+        assertEquals(100_000 - PRICE, kit.balance(buyerId));
+        assertEquals(OptionalLong.of(48), current(listing).stock());
+        assertEquals(8, buy(buyerId, current(listing), 1, UUID.randomUUID()).join().value().orElseThrow().quantity());
+        assertEquals(100_000 - PRICE - 700, kit.balance(buyerId));
+    }
+
+    @Test
+    void editRacingPurchasesNeverMixesOldAndNewTerms() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 10_000, 1_000, 16);
+        kit.fund(buyerId, 1_000_000);
+        long spent = 0;
+        long received = 0;
+        for (int round = 0; round < 25; round++) {
+            ListingRecord seen = current(listing);
+            long newPrice = seen.price() == 1_000 ? 700 : 1_000;
+            long newSize = seen.bundleSize() == 16 ? 5 : 16;
+            List<MarketStatus> results = race(List.of(
+                    () -> buy(buyerId, seen, 1, UUID.randomUUID()).thenApply(MarketResult::status),
+                    () -> market.changeTerms(sellerId, seen.listingId(), seen.revision(), newPrice, newSize)
+                            .thenApply(MarketResult::status),
+                    () -> buy(buyerId, seen, 2, UUID.randomUUID()).thenApply(MarketResult::status)));
+
+            assertEquals(MarketStatus.SUCCESS, results.get(1));
+            for (int purchases = 1; purchases <= 2; purchases++) {
+                MarketStatus status = results.get(purchases == 1 ? 0 : 2);
+                if (status == MarketStatus.SUCCESS) {
+                    spent += purchases * seen.price();
+                    received += purchases * seen.bundleSize();
+                } else {
+                    assertEquals(MarketStatus.STALE_TERMS, status);
+                }
+            }
+            assertEquals(1_000_000 - spent, kit.balance(buyerId));
+            assertEquals(received, kit.inbox(buyerId, "MARKET_PURCHASE"));
+            assertEquals(OptionalLong.of(10_000 - received), current(listing).stock());
+            assertEquals(seen.revision() + 1, current(listing).revision());
+        }
+    }
+
+    @Test
+    void replayedBundlePurchaseHasNoSecondEffectEvenAfterTheTermsChanged() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 64, PRICE, 16);
+        kit.fund(buyerId, 100_000);
+        UUID requestId = UUID.randomUUID();
+        Purchase first = buy(buyerId, listing, 2, requestId).join().value().orElseThrow();
+        assertFalse(first.ledger().replayed());
+        assertEquals(MarketStatus.SUCCESS, market.changeTerms(sellerId, listing.listingId(), 1, 3 * PRICE, 4).join()
+                .status());
+
+        Purchase again = buy(buyerId, listing, 2, requestId).join().value().orElseThrow();
+        assertTrue(again.ledger().replayed());
+        assertEquals(first.ledger().transactionId(), again.ledger().transactionId());
+        assertEquals(List.of(32L, 2 * PRICE, 100L), List.of(again.quantity(), again.totalPrice(), again.tax()));
+        assertEquals(List.of(), again.inboxIds());
+        assertEquals(MarketStatus.INVALID, buy(buyerId, listing, 1, requestId).join().status());
+
+        assertEquals(100_000 - 2 * PRICE, kit.balance(buyerId));
+        assertEquals(2 * PRICE - 100, kit.balance(sellerId));
+        assertEquals(32, kit.inbox(buyerId, "MARKET_PURCHASE"));
+        assertEquals(OptionalLong.of(32), current(listing).stock());
+        assertEquals(1, kit.events.size());
+        assertEquals(32, kit.count("SELECT SUM(items) FROM sale_notices"));
+        assertEquals(2 * PRICE - 100, kit.count("SELECT SUM(income) FROM sale_notices"));
+    }
+
+    @Test
+    void sameRequestSentTwiceAtOnceBuysOneBundle() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 64, PRICE, 16);
+        kit.fund(buyerId, 100_000);
+        UUID requestId = UUID.randomUUID();
+
+        List<Purchase> results = race(List.of(
+                () -> buy(buyerId, listing, 1, requestId).thenApply(r -> r.value().orElseThrow()),
+                () -> buy(buyerId, listing, 1, requestId).thenApply(r -> r.value().orElseThrow())));
+
+        assertEquals(1, results.stream().filter(purchase -> purchase.ledger().replayed()).count());
+        assertEquals(100_000 - PRICE, kit.balance(buyerId));
+        assertEquals(16, kit.inbox(buyerId, "MARKET_PURCHASE"));
+        assertEquals(1, kit.count("SELECT SUM(sales) FROM sale_notices"));
+    }
+
+    @Test
+    void adminBundlesSellFromLimitedAndUnlimitedStockWithoutTaxOrNotice() throws Exception {
+        ShopRecord shop = market.createAdminShop(adminId, "Server").join().value().orElseThrow();
+        ListingRecord unlimited = adminBundle(shop.shopId(), OptionalLong.empty(), 1_019, 16, OptionalLong.empty());
+        ListingRecord limited = adminBundle(shop.shopId(), OptionalLong.of(20), 1_019, 16, OptionalLong.empty());
+        kit.fund(buyerId, 100_000);
+        long sink = kit.system(SystemAccounts.SINK);
+        assertEquals(OptionalLong.empty(), unlimited.purchasesLeft());
+        assertFalse(unlimited.soldOut());
+
+        Purchase purchase = buy(buyerId, unlimited, 3, UUID.randomUUID()).join().value().orElseThrow();
+        assertEquals(List.of(48L, 3_057L, 0L), List.of(purchase.quantity(), purchase.totalPrice(), purchase.tax()));
+        assertEquals(1, current(unlimited).revision());
+        assertEquals(MarketStatus.OUT_OF_STOCK, buyStatus(limited, 2));
+        assertEquals(MarketStatus.SUCCESS, buyStatus(limited, 1));
+        assertEquals(MarketStatus.STALE_TERMS, buyStatus(limited, 1));
+        ListingRecord rest = current(limited);
+        assertEquals(2, rest.revision());
+        assertEquals(OptionalLong.of(4), rest.stock());
+        assertTrue(rest.soldOut());
+        assertEquals(MarketStatus.OUT_OF_STOCK, buyStatus(rest, 1));
+
+        assertEquals(MarketStatus.STALE_TERMS, market.upsertAdminListing(adminId, shop.shopId(),
+                Optional.of(rest.listingId()), 2, DIAMOND, "Diamond", MarketCategory.MISC, rest.stock(), 64,
+                OptionalLong.empty(), OptionalLong.empty()).join().status());
+        assertEquals(rest, current(limited));
+        ListingRecord resized = market.upsertAdminListing(adminId, shop.shopId(), Optional.of(rest.listingId()), 2, DIAMOND,
+                "Diamond", MarketCategory.MISC, rest.stock(), 1_019, 4, OptionalLong.empty(), OptionalLong.empty()).join()
+                .value().orElseThrow();
+        assertEquals(List.of(3L, 4L), List.of(resized.revision(), resized.bundleSize()));
+        assertEquals(MarketStatus.STALE_TERMS, buyStatus(rest, 1));
+        assertEquals(MarketStatus.SUCCESS, buyStatus(resized, 1));
+        assertEquals(sink + 5 * 1_019, kit.system(SystemAccounts.SINK));
+        assertEquals(68, kit.inbox(buyerId, "MARKET_PURCHASE"));
+        assertEquals(0, noticeRows());
+        assertTrue(kit.events.isEmpty());
+    }
+
+    @Test
+    void buybackStaysPerItemAndABundleCanNeverBeSoldBackAtAProfit() throws Exception {
+        ShopRecord shop = market.createAdminShop(adminId, "Server").join().value().orElseThrow();
+        assertEquals(MarketStatus.INVALID, upsertBuyback(shop, Optional.empty(), 0, 16, 63));
+        assertEquals(MarketStatus.INVALID, upsertBuyback(shop, Optional.empty(), 0, 16, PRICE));
+        assertEquals(0, kit.count("SELECT COUNT(*) FROM listings"));
+        ListingRecord listing = adminBundle(shop.shopId(), OptionalLong.empty(), PRICE, 16, OptionalLong.of(62));
+        Optional<UUID> id = Optional.of(listing.listingId());
+        assertEquals(MarketStatus.INVALID, upsertBuyback(shop, id, 1, 16, 63));
+        assertEquals(MarketStatus.INVALID, upsertBuyback(shop, id, 1, 17, 62));
+        assertEquals(listing, current(listing));
+
+        kit.fund(sellerId, PRICE);
+        assertEquals(16, buy(sellerId, listing, 1, UUID.randomUUID()).join().value().orElseThrow().quantity());
+        seller.give(DIAMOND, 16);
+        Buyback sold = market.sellToBuyback(seller, listing.listingId(), 1, 62, 5).join().value().orElseThrow();
+        assertEquals(List.of(5L, 310L), List.of(sold.quantity(), sold.totalPaid()));
+        assertEquals(MarketStatus.SUCCESS, market.sellToBuyback(seller, listing.listingId(), 1, 62, 11).join().status());
+        assertEquals(992, kit.balance(sellerId));
+
+        kit.db.writeBlocking("test.unsafeBuyback", tx -> {
+            try (PreparedStatement update = tx.connection().prepareStatement(
+                    "UPDATE listings SET bundle_size = 17 WHERE listing_id = ?")) {
+                update.setString(1, listing.listingId().toString());
+                return update.executeUpdate();
+            }
+        });
+        market.start();
+        seller.give(DIAMOND, 1);
+        assertEquals(MarketStatus.INVALID, market.sellToBuyback(seller, listing.listingId(), 1, 62, 1).join().status());
+        assertEquals(1, seller.count(DIAMOND));
+        assertEquals(992, kit.balance(sellerId));
+    }
+
+    @Test
+    void buybackLimitOverflowIsRefusedEvenWhenItWrapsToASmallAmount() throws Exception {
+        limits(Long.MAX_VALUE, 100_000);
+        ShopRecord shop = market.createAdminShop(adminId, "Server").join().value().orElseThrow();
+
+        assertEquals(MarketStatus.INVALID, upsertBuyback(shop, Optional.empty(), 0, 3, WRAPS_TO_TWO));
+
+        assertEquals(0, kit.count("SELECT COUNT(*) FROM listings"));
+    }
+
+    private MarketStatus upsertBuyback(ShopRecord shop, Optional<UUID> listingId, long revision, long bundleSize,
+            long buyback) {
+        return market.upsertAdminListing(adminId, shop.shopId(), listingId, revision, DIAMOND, "Diamond",
+                MarketCategory.MISC, OptionalLong.empty(), PRICE, bundleSize, OptionalLong.of(buyback),
+                OptionalLong.empty()).join().status();
+    }
+
+    @Test
+    void saleNoticesAddUpPerListingAndBuyerAndAreClaimedOnce() throws Exception {
+        openShop();
+        ListingRecord bundles = listBundle(DIAMOND, 64, 1_019, 16);
+        ListingRecord singles = list(STONE, 10, 100);
+        UUID other = UUID.randomUUID();
+        kit.db.writeBlocking("test.name", tx -> {
+            kit.economy.ledger().ensureAccount(tx, buyerId, Optional.of("Alex"));
+            return null;
+        });
+        kit.fund(buyerId, 5_000);
+        kit.fund(other, 1_000);
+
+        assertEquals(MarketStatus.SUCCESS, buyStatus(bundles, 2));
+        assertEquals(MarketStatus.SUCCESS, buyStatus(bundles, 1));
+        assertEquals(MarketStatus.SUCCESS, buyStatus(singles, 3));
+        assertEquals(MarketStatus.SUCCESS, buy(other, singles, 1, UUID.randomUUID()).join().status());
+        assertEquals(MarketStatus.INSUFFICIENT_FUNDS, buy(other, bundles, 1, UUID.randomUUID()).join().status());
+        assertEquals(MarketStatus.OUT_OF_STOCK, buyStatus(bundles, 2));
+        assertEquals(MarketStatus.STALE_TERMS, market.purchase(buyerId, bundles.listingId(), 1, 1_019, 8, 1,
+                UUID.randomUUID()).join().status());
+
+        assertEquals(List.of(), claim(buyerId));
+        List<MarketService.SaleNotice> notices = claim(sellerId);
+        assertEquals(List.of(notice(bundles, buyerId, Optional.of("Alex"), 2, 48, 1_937 + 969),
+                notice(singles, buyerId, Optional.of("Alex"), 1, 3, 285),
+                notice(singles, other, Optional.empty(), 1, 1, 95)), notices);
+        assertEquals(kit.balance(sellerId), notices.stream().mapToLong(MarketService.SaleNotice::income).sum());
+        assertEquals(List.of(), claim(sellerId));
+    }
+
+    @Test
+    void saleNoticesAndBundleTermsSurviveARestartAndARemovedListing() throws Exception {
+        openShop();
+        ListingRecord sold = listBundle(DIAMOND, 32, PRICE, 16);
+        ListingRecord kept = listBundle(STONE, 20, 700, 5);
+        kit.fund(buyerId, 10_000);
+        assertEquals(MarketStatus.SUCCESS, buyStatus(sold, 1));
+        assertEquals(MarketStatus.SUCCESS, market.removeListing(sellerId, sold.listingId(), 1).join().status());
+
+        kit.close();
+        kit = new MarketTestKit(dir);
+        market = kit.market;
+
+        assertEquals(kept, current(kept));
+        assertEquals(List.of(notice(sold, buyerId, Optional.empty(), 1, 16, 950)), claim(sellerId));
+        assertEquals(0, noticeRows());
+    }
+
+    @Test
+    void restoredNoticesMergeWithSalesMadeSinceTheClaim() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 64, PRICE, 16);
+        kit.fund(buyerId, 10_000);
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 2));
+        List<MarketService.SaleNotice> claimed = claim(sellerId);
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));
+
+        assertEquals(MarketStatus.SUCCESS, market.restoreSaleNotices(sellerId, claimed).join().status());
+
+        assertEquals(List.of(notice(listing, buyerId, Optional.empty(), 2, 48, 2_850)), claim(sellerId));
+        assertEquals(MarketStatus.SUCCESS, market.restoreSaleNotices(sellerId, List.of()).join().status());
+        assertEquals(List.of(), claim(sellerId));
+    }
+
+    @Test
+    void claimsRacingSalesReportEverySaleExactlyOnce() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 1_000, PRICE, 16);
+        AtomicLong items = new AtomicLong();
+        AtomicLong income = new AtomicLong();
+        Supplier<CompletableFuture<MarketStatus>> claim = () -> market.claimSaleNotices(sellerId).thenApply(result -> {
+            for (MarketService.SaleNotice notice : result.value().orElseThrow()) {
+                items.addAndGet(notice.items());
+                income.addAndGet(notice.income());
+            }
+            return result.status();
+        });
+        List<Supplier<CompletableFuture<MarketStatus>>> calls = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            UUID buyer = UUID.randomUUID();
+            kit.fund(buyer, 10_000);
+            calls.add(() -> buy(buyer, listing, 1, UUID.randomUUID()).thenApply(MarketResult::status));
+            calls.add(claim);
+        }
+
+        assertEquals(List.of(MarketStatus.SUCCESS), race(calls).stream().distinct().toList());
+        assertEquals(MarketStatus.SUCCESS, claim.get().join());
+
+        assertEquals(12 * 16, items.get());
+        assertEquals(12 * 950, income.get());
+        assertEquals(12 * 950, kit.balance(sellerId));
+        assertEquals(0, noticeRows());
+    }
+
+    @Test
+    void fullNoticeTotalsNeverBlockASale() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 32, PRICE, 16);
+        kit.fund(buyerId, 10_000);
+        MarketService.SaleNotice full = notice(listing, buyerId, Optional.empty(), Long.MAX_VALUE, Long.MAX_VALUE,
+                Long.MAX_VALUE);
+        assertEquals(MarketStatus.SUCCESS, market.restoreSaleNotices(sellerId, List.of(full)).join().status());
+
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));
+
+        assertEquals(950, kit.balance(sellerId));
+        assertEquals(List.of(full), claim(sellerId));
+    }
+
+    @Test
+    void saleAndNoticeCommitTogetherOrNotAtAll() throws Exception {
+        openShop();
+        ListingRecord listing = listBundle(DIAMOND, 32, PRICE, 16);
+        kit.fund(buyerId, 100_000);
+        sql("CREATE TRIGGER refuse_notice BEFORE INSERT ON sale_notices BEGIN SELECT RAISE(ABORT, 'refused'); END");
+
+        assertEquals(MarketStatus.FAILED, buyStatus(listing, 1));
+        assertNothingSold(listing, 32);
+
+        sql("DROP TRIGGER refuse_notice");
+        assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));
+        assertEquals(1, noticeRows());
+    }
+
+    private void sql(String statement) throws Exception {
+        kit.db.writeBlocking("test.sql", tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement(statement)) {
+                return ps.executeUpdate();
+            }
+        });
     }
 }
