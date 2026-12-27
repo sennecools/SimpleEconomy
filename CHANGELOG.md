@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.2.0
+
+**Back up your world first.** The first start updates the database, and 2.0.0 and 2.1.0 cannot open it afterwards. A copy
+of the old database is saved next to it. See
+[Going back to an older version](https://github.com/sennecools/SimpleEconomy/blob/master/README.md#going-back-to-an-older-version)
+before you restore it: everything that happened in the economy after the update is lost.
+
+Your config keeps working and is not changed. Existing listings keep their price and sell 1 item per purchase.
+
+- Shop listings now have an amount per purchase. A seller can ask 20 coins for 16 items, and buyers pay that exact price
+  for every 16 items they get.
+- Listings show the price, how many items you get per purchase and the stock as separate lines. The number on the item
+  is what you get per purchase (up to one stack), no longer the stock.
+- The buy menu shows how many items you get and the total for every option. Options you can't use say why.
+- The sell menu has separate steps for items per purchase, price per purchase and stock, and sums up the deal before you
+  list it. You can change the amount per purchase of an existing listing too.
+- Admin shop listings can use an amount per purchase as well.
+- Sellers get a message with the buyer, the items and the coins they earned. Quick sales in a row are combined, and
+  sales made while you were offline are summed up in one message when you join.
+- Buyback and buy orders still work per item. A listing can't buy items back for more than it sells them for.
+- `market.maxUnitPrice` now limits the price of one purchase in a shop. For buy orders and buyback it is still the price
+  of one item.
+
 ## 2.1.0
 
 **Back up your world first.** The first start updates the database, and 2.0.0 cannot open it afterwards. A copy of the

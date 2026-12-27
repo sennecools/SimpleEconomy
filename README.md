@@ -40,7 +40,8 @@ menus.
 ## Features
 
 - **Balances:** pay other players, check the richest list and browse your transaction history.
-- **Player shops:** list items straight from your inventory and get paid even while you are offline.
+- **Player shops:** list items straight from your inventory, choose how many a buyer gets per purchase and get paid even while you are offline.
+- **Sale messages:** sellers see who bought what and what they earned, with one summary for sales made while they were away.
 - **Marketplace:** search, sort and filter every shop. Sales tax and paid featured listings are optional.
 - **Buy orders:** offer a price for an item and let other players fill it.
 - **Admin shops:** server-owned stock, limited or unlimited, with optional buyback.
@@ -63,6 +64,28 @@ menus.
 
 Data lives in `<world>/data/simpleeconomy/`. To back it up or restore it, stop the server and copy the **whole world
 folder**. Restoring the data folder alone can lose or duplicate items.
+
+## Using shops
+
+**Selling:** open `/shop`, choose **Sell an item** and click an item in your inventory. Then set:
+
+1. **Items per purchase:** how many items a buyer gets each time. This starts at 1.
+2. **Price per purchase:** what the buyer pays for that whole amount, not for each item.
+3. **Stock:** how many items you put in the shop.
+
+For example, 16 items per purchase, a price of 20 coins and 64 items in stock means buyers pay 20 coins for 16 items, and
+you have 4 purchases to sell. To change the price or the amount later, click the listing in `/shop`.
+
+**Buying:** open `/shops` and click a listing. It shows the price, the items per purchase and the stock. Every buy button
+shows how many items you get and the total. Items that don't fit in your inventory wait in `/inbox`.
+
+Good to know:
+
+- A purchase is always the full amount. If 12 items are left and a purchase needs 16, the listing is sold out until the
+  seller adds stock. The seller can still take the 12 items back.
+- Buy orders and selling items back to an admin shop work **per item**, also when the listing sells 16 at a time.
+- Online sellers get a message when something sells. Quick sales in a row are combined. Sales made while the seller was
+  offline are summed up in one message when they join.
 
 ## Commands and permissions
 
@@ -215,8 +238,8 @@ How to edit it:
 | `featuredPrice` | Price to feature a listing in the marketplace |
 | `featuredDurationSeconds` | How long it stays featured. `86400` is one day |
 | `maxFeaturedListings` | Featured listings at the same time, for the whole server |
-| `maxUnitPrice` | Highest price for one item |
-| `maxListingStock` | Most items in one listing or buy order |
+| `maxUnitPrice` | Highest price for one purchase in a shop. For buy orders and buyback: highest price for one item |
+| `maxListingStock` | Most items in one listing, purchase or buy order |
 | `maxShopNameLength` | Longest shop name, up to 64 |
 | `buyOrdersEnabled` | Lets players create new buy orders |
 | `maxOpenBuyOrders` | Open buy orders per player |
@@ -274,11 +297,38 @@ with a payment, trade, coinflip or other real transaction that week get it. Dail
 - **Quest rewards:** run `/eco add Steve 100` from the console or a command block. Selectors like `@p` do not work.
 - **Developers:** the [API contract](https://github.com/sennecools/SimpleEconomy/blob/master/docs/contracts.md) describes what other mods can call.
 
-## Upgrading from 2.0.0
+## Upgrading from 2.0.0 or 2.1.0
 
 Stop the server, back up the whole world folder, replace the JAR and start again. The database is updated on the first
-start and 2.0.0 cannot open it afterwards. Your config keeps working. The
-[changelog](https://github.com/sennecools/SimpleEconomy/blob/master/CHANGELOG.md) lists what changed.
+start and older versions cannot open it afterwards. Your config keeps working, and existing listings keep their price and
+sell 1 item per purchase. The [changelog](https://github.com/sennecools/SimpleEconomy/blob/master/CHANGELOG.md) lists what
+changed.
+
+### Going back to an older version
+
+If you put the old JAR back without restoring the database, the economy stays off. Nothing is damaged, but you need the
+database from before the update. There are two ways to get it. **Both lose data, so do this soon after the update.**
+
+**Restore the whole world backup** you made before the update. This is the safe way, because items and money match again.
+Everything players did in the world since then is gone.
+
+**Restore only the database.** The mod saves a copy in `<world>/data/simpleeconomy/` right before it updates the database.
+The number after `v` is the old database format, followed by the date and time in UTC:
+
+| You updated from | Backup file | Works with |
+|---|---|---|
+| 2.1.0 | `economy.sqlite.v2-<yyyyMMddHHmmss>.bak` | 2.1.0 |
+| 2.0.0 | `economy.sqlite.v1-<yyyyMMddHHmmss>.bak` | 2.0.0 and 2.1.0 |
+
+1. Stop the server and copy the whole world folder to a safe place.
+2. In `<world>/data/simpleeconomy/`, delete `economy.sqlite`, `economy.sqlite-wal` and `economy.sqlite-shm`. The last two
+   may not be there.
+3. Copy the backup file and name the copy `economy.sqlite`.
+4. Put the old JAR back and start the server.
+
+> **Warning:** the database goes back to the moment of the update, but the world does not. Every payment, sale, daily
+> reward, coinflip and new listing since then is undone. Items bought or taken out of a shop after the update stay with
+> the player and are also back in the shop. Items put in a shop after the update are gone.
 
 ## Upgrading from 1.x
 
