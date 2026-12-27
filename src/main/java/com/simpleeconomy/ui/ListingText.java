@@ -2,6 +2,7 @@ package com.simpleeconomy.ui;
 
 import com.simpleeconomy.core.Money;
 
+import java.math.BigInteger;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -21,7 +22,7 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
     }
 
     static String itemCount(long items) {
-        return count(items, "item");
+        return count(BigInteger.valueOf(items), "item");
     }
 
     OptionalLong purchasesLeft() {
@@ -63,7 +64,7 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
     }
 
     String buyLabel(long purchases) {
-        return "Buy " + itemCount(items(purchases));
+        return "Buy " + items(purchases);
     }
 
     String totalLine(long purchases) {
@@ -99,7 +100,7 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
     }
 
     String buyingLine(long purchases) {
-        return "Buying: " + itemCount(items(purchases)) + (single() ? "" : " (" + count(purchases, "purchase") + ")");
+        return "Buying: " + items(purchases) + (single() ? "" : " (" + purchaseCount(purchases) + ")");
     }
 
     String bundleLabel() {
@@ -139,7 +140,7 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
             return "You put in " + itemCount(items) + ", a purchase needs " + bundleSize + ".";
         }
         long rest = items % bundleSize;
-        return "You put in " + itemCount(items) + " = " + count(items / bundleSize, "purchase")
+        return "You put in " + itemCount(items) + " = " + purchaseCount(items / bundleSize)
                 + (rest > 0 ? ", " + itemCount(rest) + " left over." : ".");
     }
 
@@ -147,8 +148,12 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
         return bundleSize == 1;
     }
 
-    private long items(long purchases) {
-        return Math.multiplyExact(bundleSize, purchases);
+    private String items(long purchases) {
+        return count(BigInteger.valueOf(bundleSize).multiply(BigInteger.valueOf(purchases)), "item");
+    }
+
+    private static String purchaseCount(long purchases) {
+        return count(BigInteger.valueOf(purchases), "purchase");
     }
 
     private String terms() {
@@ -165,7 +170,7 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
         return nearest == 0 ? "under " + money.apply(1) + " each" : "about " + money.apply(nearest) + " each";
     }
 
-    private static String count(long amount, String noun) {
-        return amount + " " + noun + (amount == 1 ? "" : "s");
+    private static String count(BigInteger amount, String noun) {
+        return amount + " " + noun + (amount.equals(BigInteger.ONE) ? "" : "s");
     }
 }

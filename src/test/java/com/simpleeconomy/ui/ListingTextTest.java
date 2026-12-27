@@ -159,6 +159,25 @@ class ListingTextTest {
     }
 
     @Test
+    void hugeBundlesNeverWrapOrThrow() {
+        for (OptionalLong stock : new OptionalLong[] {OptionalLong.empty(), OptionalLong.of(Long.MAX_VALUE)}) {
+            ListingText text = new ListingText(COINS::format, 2_000, Long.MAX_VALUE, stock, Long.MAX_VALUE);
+            assertEquals("Buy 9223372036854775807 items", text.buyLabel(1));
+            assertEquals("Buy 18446744073709551614 items", text.buyLabel(2));
+            assertEquals("Buy 36893488147419103228 items", text.buyLabel(4));
+            assertEquals("Buying: 36893488147419103228 items (4 purchases)", text.buyingLine(4));
+            assertEquals("Total: 80 coins", text.totalLine(4));
+            assertEquals(Optional.empty(), text.unavailableLine(1, 2_000));
+            assertEquals(Optional.of(stock.isPresent() ? "Unavailable: only 9223372036854775807 in stock"
+                    : "Unavailable: at most 9223372036854775807 items at once"), text.unavailableLine(2, Long.MAX_VALUE));
+            assertEquals(1, text.maxPurchases(Long.MAX_VALUE));
+        }
+        ListingText dear = unlimited(COINS, Long.MAX_VALUE, 1);
+        assertEquals("Total: too large", dear.totalLine(64));
+        assertEquals(Optional.of("Unavailable: the total is too large"), dear.unavailableLine(64, 0));
+    }
+
+    @Test
     void theLargestPurchaseIsAlwaysPossible() {
         assertEquals(2, stocked(2_000, 16, 40).maxPurchases(1_000_000));
         assertEquals(1, stocked(2_000, 16, 40).maxPurchases(3_999));
