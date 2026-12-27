@@ -144,7 +144,11 @@ abstract class ShopView implements MenuView {
     }
 
     final void promptNumber(String title, long max, LongConsumer action) {
-        AnvilInputMenu.open(player, ShopUi.text(title), "1", text -> parseNumber(text, max).isPresent()
+        promptNumber(title, 1, max, action);
+    }
+
+    final void promptNumber(String title, long initial, long max, LongConsumer action) {
+        AnvilInputMenu.open(player, ShopUi.text(title), Long.toString(initial), text -> parseNumber(text, max).isPresent()
                         ? Optional.empty()
                         : Optional.of(ShopUi.text("Enter a whole number from 1 to " + max, ChatFormatting.RED)),
                 text -> parseNumber(text, max).ifPresent(action), this::show);

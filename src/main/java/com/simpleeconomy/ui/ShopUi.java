@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
@@ -57,6 +58,33 @@ final class ShopUi {
         List<Component> lines = new ArrayList<>(stack.getOrDefault(DataComponents.LORE, ItemLore.EMPTY).lines());
         lines.addAll(lore);
         stack.set(DataComponents.LORE, new ItemLore(List.copyOf(lines.subList(0, Math.min(lines.size(), ItemLore.MAX_LINES)))));
+        return stack;
+    }
+
+    static ListingText listingText(EconomyRuntime runtime, ListingRecord listing) {
+        return draftText(runtime, listing.price(), listing.bundleSize(), listing.stock());
+    }
+
+    static ListingText draftText(EconomyRuntime runtime, long price, long bundleSize, OptionalLong stock) {
+        return new ListingText(amount -> money(runtime, amount), price, bundleSize, stock,
+                runtime.config().current().market().maxListingStock());
+    }
+
+    static ItemStack listingIcon(EconomyRuntime runtime, ServerPlayer player, ListingRecord listing, List<Component> details) {
+        ListingText terms = listingText(runtime, listing);
+        List<Component> lore = new ArrayList<>();
+        lore.add(text(terms.priceLine(), ChatFormatting.GOLD));
+        lore.add(text(terms.perPurchaseLine(), ChatFormatting.WHITE));
+        lore.add(text(terms.stockLine(), terms.soldOut() ? ChatFormatting.RED : ChatFormatting.GRAY));
+        terms.restLine().ifPresent(line -> lore.add(text(line, ChatFormatting.RED)));
+        listing.buybackUnitPrice().ifPresent(price -> lore.add(text(terms.buybackLine(price), ChatFormatting.GREEN)));
+        lore.addAll(details);
+        return bundleIcon(player, listing.item(), listing.displayName(), terms, lore);
+    }
+
+    static ItemStack bundleIcon(ServerPlayer player, ItemKey key, String name, ListingText terms, List<Component> lore) {
+        ItemStack stack = item(player, key, name, 1, lore);
+        stack.setCount(terms.iconCount(stack.getMaxStackSize()));
         return stack;
     }
 
