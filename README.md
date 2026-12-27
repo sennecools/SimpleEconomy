@@ -80,6 +80,14 @@ you have 4 purchases to sell. To change the price or the amount later, click the
 enter a custom amount, then check the item count and total before you pay. Items that don't fit in your inventory
 wait in `/inbox`.
 
+**Confirming:** the last button of a purchase, a sale, a new listing or a buy order works like this:
+
+- **With [Better-UI](https://github.com/sennecools/Better-UI) 3.5.0 or newer:** click the button as usual, or press Enter.
+- **With an older Better-UI, or without it:** hold **Shift** and left-click the button named **Shift-click**. A normal
+  click only shows a reminder.
+
+The same goes for buying a slot, featuring or removing your own listing and cancelling a buy order.
+
 Good to know:
 
 - A purchase is always the full amount. If 12 items are left and a purchase needs 16, the listing is sold out until the

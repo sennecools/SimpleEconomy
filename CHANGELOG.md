@@ -16,6 +16,9 @@ Your config keeps working and is not changed. Existing listings keep their price
 - The buy menu shows how many items you get and the total before you pay. Options you can't use say why.
 - The sell menu has separate steps for items per purchase, price per purchase and stock, and sums up the deal before you
   list it. You can change the amount per purchase of an existing listing too.
+- The last step of a purchase, sale, new listing or buy order is now a **shift-click**, so you don't confirm by accident.
+  The same goes for buying a slot, featuring or removing your own listing and cancelling a buy order. With Better-UI
+  3.5.0 or newer you click the button as usual.
 - Admin shop listings can use an amount per purchase as well.
 - Online sellers get a message with the buyer, the items and the coins they earned. Quick sales in a row are combined.
   After a join, one message gives the total sales, items and coins from while you were away.

@@ -897,9 +897,11 @@ public final class Feedback {
 }
 ```
 `ServerMenu.clicked` cancels everything except `PICKUP` mapped to `ClickKind.LEFT`/`RIGHT`; shift-click (`QUICK_MOVE`),
-swap, clone, throw, quick-craft (drag) and pickup-all are refused and resynced, so `SHIFT_*` is never delivered;
-`stillValid` checks the player is alive and connected; the carried stack is never touched. Async results re-enter through
-the main thread, check `player.hasDisconnected()` and the open view, then `redraw`.
+swap, clone, throw, quick-craft (drag) and pickup-all are refused and resynced. The one exception is a transaction button
+(§12.5), registered with `ShopView.transactionButton(int slot, String action, List<Component> details, Runnable confirm)`:
+it runs `confirm` on a left `QUICK_MOVE` and never on `PICKUP`. `stillValid` checks the player is alive and connected; the
+carried stack is never touched. Async results re-enter through the main thread, check `player.hasDisconnected()` and the
+open view, then `redraw`.
 
 ### 12.2 Entry points (static, main thread)
 | Class | Method | Lane |
@@ -987,21 +989,45 @@ Servers up to 2.1.0 send `Buy N` with `Total:`, `Not enough stock for N` and `Bu
 | 28, 29, 31, 33, 34, 35 | `-10`, `-1`, `Put in stock: 64 items` (type), `+1`, `+10`, `All (64)`; steps are **items** |
 | 40 | Category |
 | 45 | Back |
-| 49 | `List for sale`, or gray with what is missing or too low |
+| 49 | Transaction button (below), or gray `List for sale` with what is missing or too low |
 
 Client table: `....C....`, `.CC.C.CC.`, `..C.C.C..`, `.CC.C.CCC`, `....C....`, `K...K....`. Stock keeps exactly the typed number;
-listing needs at least one full purchase. Lore of 49: `Buyers pay 20 coins and get 16 items.`, then
-`You put in 64 items = 4 purchases.` or `You put in 70 items = 4 purchases, 6 items left over.`, then gross, tax and net of
-the whole purchases.
+listing needs at least one full purchase. Lore of 49 after the transaction marker: `Buyers pay 20 coins and get 16 items.`,
+then `You put in 64 items = 4 purchases.` or `You put in 70 items = 4 purchases, 6 items left over.`, then gross, tax and
+net of the whole purchases.
+
+**Transaction buttons**, new in 2.2.0. The button that settles money or items needs an explicit left shift-click:
+
+| Title | Rows | Slot | First lore line | Label in Better-UI 3.5.0 |
+|---|---|---|---|---|
+| `Confirm purchase` | 3 | 11 | `Shift-click to buy` | `Confirm` |
+| `Confirm sale` | 3 | 11 | `Shift-click to sell` | `Confirm` |
+| `Buy a slot?` | 3 | 11 | `Shift-click to buy a slot` | `Confirm` |
+| `Feature listing?` | 3 | 11 | `Shift-click to feature listing` | `Confirm` |
+| `Cancel buy order?` | 3 | 11 | `Shift-click to cancel buy order` | `Confirm` |
+| `Remove listing?`, own listing | 3 | 11 | `Shift-click to remove listing` | `Confirm` |
+| `Sell an item` | 6 | 49 | `Shift-click to list for sale` | `List for sale` |
+| `New buy order` | 4 | 31 | `Shift-click to place buy order` | `Place buy order` |
+
+- Marker: the button name is exactly `Shift-click` **and** the first lore line starts with the text above. Quantity and
+  price may follow on that line, as in `Shift-click to place buy order: 5 items for 100 coins`. The usual summary lines
+  come after it.
+- Server: only a left `QUICK_MOVE` on a live, enabled button settles, once. Any other click changes nothing; an ordinary
+  click shows the same instruction. The server decides by how the button is registered, never by its text.
+- Only an enabled button has the marker. `Processing...`, gray buttons, `Cancel`, `Back`, the admin `Remove listing?` and
+  every other button keep their own name and the ordinary click.
+- Better-UI 3.5.0: with the marker in one of these titles and slots, a left click or Enter sends the left `QUICK_MOVE`; no
+  Shift needed. Right click and the scroll wheel never do. It shows the label above, hides the marker line and keeps the
+  other lore. Without the marker it sends the ordinary click, as for servers up to 2.1.0.
 
 **Prompt titles** new in 2.2.0: `Items per purchase`, `Items for <money>` (size, once a price is set), `Price for 1 item`,
 `Price for <N> items`, `How many times <N> items?`. Size 1 keeps `Buy how many?`. Older titles stay valid for older servers.
 
 | Pair | Result |
 |---|---|
-| Better-UI 3.4.0, server 2.2.0 | Right amount and price text; a rest below one purchase still shows Buy, the next menu refuses; `Sell an item` is a plain chest |
-| Better-UI 3.5.0, server 2.1.0 or older | Size 1, price per item, no stock on the icon, old layouts |
-| No Better-UI | Everything is in names and lore |
+| Better-UI 3.4.0, server 2.2.0 | Right amount and price text; a rest below one purchase still shows Buy, the next menu refuses; `Sell an item` is a plain chest; transaction buttons read `Shift-click` and need Shift |
+| Better-UI 3.5.0, server 2.1.0 or older | Size 1, price per item, no stock on the icon, old layouts, ordinary click to confirm |
+| No Better-UI | Everything is in names and lore; transaction buttons need Shift |
 
 ## 13. Commands and lifecycle — `com.simpleeconomy.command` (commands lane)
 
