@@ -1,0 +1,507 @@
+package com.simpleeconomy.command;
+
+import com.simpleeconomy.market.MarketResult;
+import com.simpleeconomy.market.MarketService.SaleNotice;
+import com.simpleeconomy.market.MarketStatus;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.LongFunction;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class SaleNoticesTest {
+
+    private static final LongFunction<String> MONEY = amount -> amount + " coins";
+    private static final SaleNotice OAK = notice("Alex", "Oak Log", 1, 16, 19);
+    private static final SaleNotice STONE = notice("Sam", "Stone", 2, 8, 10);
+    private static final SaleNotice DIRT = notice("Kim", "Dirt", 1, 4, 5);
+    private static final String OAK_NEWS = "Alex bought 16x Oak Log from your shop: +19 coins";
+    private static final String STONE_NEWS = "Sam bought 8x Stone from your shop: +10 coins";
+    private static final String DIRT_NEWS = "Kim bought 4x Dirt from your shop: +5 coins";
+
+    private final UUID seller = UUID.randomUUID();
+    private final FakeHost host = new FakeHost();
+    private final Queue<Runnable> posted = new ArrayDeque<>();
+    private final SaleNotices notices = new SaleNotices(host, posted::add, MONEY);
+
+    private record Told(UUID seller, String message) {
+    }
+
+    /** Stored rows leave on a claim and return on a restore, as in the database. */
+    private static final class FakeHost implements SaleNotices.Host {
+        private final Set<UUID> online = new HashSet<>();
+        private final Map<UUID, List<SaleNotice>> stored = new HashMap<>();
+        private final Queue<MarketStatus> claimProblems = new ArrayDeque<>();
+        private final Queue<MarketStatus> restoreProblems = new ArrayDeque<>();
+        private final List<Told> told = new ArrayList<>();
+        private final List<UUID> claims = new ArrayList<>();
+        private final List<List<SaleNotice>> restores = new ArrayList<>();
+        private RuntimeException claimFailure;
+
+        @Override
+        public boolean online(UUID seller) {
+            return online.contains(seller);
+        }
+
+        @Override
+        public void tell(UUID seller, String message) {
+            told.add(new Told(seller, message));
+        }
+
+        @Override
+        public CompletableFuture<MarketResult<List<SaleNotice>>> claim(UUID seller) {
+            claims.add(seller);
+            if (claimFailure != null) {
+                return CompletableFuture.failedFuture(claimFailure);
+            }
+            MarketStatus problem = claimProblems.poll();
+            if (problem != null) {
+                return CompletableFuture.completedFuture(MarketResult.of(problem));
+            }
+            List<SaleNotice> rows = stored.remove(seller);
+            return CompletableFuture.completedFuture(MarketResult.success(rows == null ? List.of() : List.copyOf(rows)));
+        }
+
+        @Override
+        public CompletableFuture<MarketResult<Boolean>> restore(UUID seller, List<SaleNotice> notices) {
+            restores.add(notices);
+            MarketStatus problem = restoreProblems.poll();
+            if (problem != null) {
+                return CompletableFuture.completedFuture(MarketResult.of(problem));
+            }
+            stored.computeIfAbsent(seller, key -> new ArrayList<>()).addAll(notices);
+            return CompletableFuture.completedFuture(MarketResult.success(true));
+        }
+    }
+
+    private static SaleNotice notice(String buyer, String item, long sales, long items, long income) {
+        return new SaleNotice(UUID.randomUUID(), item, UUID.randomUUID(), Optional.ofNullable(buyer), sales, items,
+                income, 0);
+    }
+
+    private void sale(UUID account, SaleNotice notice) {
+        host.stored.computeIfAbsent(account, key -> new ArrayList<>()).add(notice);
+        notices.sold(account);
+    }
+
+    private void join(UUID account) {
+        host.online.add(account);
+        notices.joined(account);
+    }
+
+    private void runPosted() {
+        for (Runnable task = posted.poll(); task != null; task = posted.poll()) {
+            task.run();
+        }
+    }
+
+    private void ticks(int count) {
+        for (int i = 0; i < count; i++) {
+            notices.tick();
+            runPosted();
+        }
+    }
+
+    private void assertTold(String... messages) {
+        assertEquals(List.of(messages), host.told.stream().map(Told::message).toList());
+    }
+
+    private void assertStored(SaleNotice... rows) {
+        assertEquals(List.of(rows), host.stored.getOrDefault(seller, List.of()));
+    }
+
+    @Test
+    void anOnlineSellerHearsAboutTheFirstSaleInTheNextTick() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        assertTold();
+
+        ticks(1);
+
+        assertEquals(List.of(new Told(seller, OAK_NEWS)), host.told);
+        assertStored();
+        ticks(300);
+        assertTold(OAK_NEWS);
+        assertEquals(1, host.claims.size());
+    }
+
+    @Test
+    void salesBeforeTheSameTickShareOneClaimAndOneMessage() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        sale(seller, STONE);
+
+        ticks(1);
+
+        assertTold(OAK_NEWS + "\n" + STONE_NEWS);
+        assertEquals(1, host.claims.size());
+    }
+
+    @Test
+    void aBurstAfterAMessageIsToldTogetherWhenThePauseEnds() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        ticks(1);
+        sale(seller, STONE);
+        ticks(50);
+        sale(seller, DIRT);
+
+        ticks(SaleNotices.PAUSE_TICKS - 51);
+        assertTold(OAK_NEWS);
+        assertEquals(1, host.claims.size());
+
+        ticks(1);
+        assertTold(OAK_NEWS, STONE_NEWS + "\n" + DIRT_NEWS);
+        assertEquals(2, host.claims.size());
+    }
+
+    @Test
+    void aSaleAfterThePauseIsToldAtOnceAgain() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        ticks(1 + SaleNotices.PAUSE_TICKS);
+        sale(seller, STONE);
+
+        ticks(1);
+
+        assertTold(OAK_NEWS, STONE_NEWS);
+    }
+
+    @Test
+    void aSaleDuringAClaimWaitsForThePauseInsteadOfClaimingTwice() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        sale(seller, STONE);
+        notices.tick();
+        assertEquals(1, host.claims.size());
+
+        runPosted();
+        assertTold(OAK_NEWS);
+        ticks(SaleNotices.PAUSE_TICKS - 1);
+        assertTold(OAK_NEWS);
+        ticks(1);
+        assertTold(OAK_NEWS, STONE_NEWS);
+    }
+
+    @Test
+    void anEmptyClaimSaysNothingAndDoesNotDelayTheNextSale() {
+        host.online.add(seller);
+        notices.sold(seller);
+        ticks(1);
+        assertEquals(1, host.claims.size());
+        assertTold();
+
+        sale(seller, OAK);
+        ticks(1);
+
+        assertTold(OAK_NEWS);
+    }
+
+    @Test
+    void offlineSalesWaitForTheJoinAndComeInOneSummary() {
+        sale(seller, OAK);
+        ticks(10);
+        sale(seller, STONE);
+        ticks(10);
+        assertEquals(List.of(), host.claims);
+        assertStored(OAK, STONE);
+
+        join(seller);
+        ticks(SaleNotices.JOIN_DELAY_TICKS - 1);
+        assertEquals(List.of(), host.claims);
+
+        ticks(1);
+        assertTold("While you were away: 3 sales, 24 items, +29 coins");
+        assertStored();
+        ticks(300);
+        assertEquals(1, host.told.size());
+    }
+
+    @Test
+    void salesDuringTheJoinDelayAreInTheSameSummary() {
+        host.stored.put(seller, new ArrayList<>(List.of(OAK)));
+        join(seller);
+        ticks(20);
+        sale(seller, DIRT);
+
+        ticks(SaleNotices.JOIN_DELAY_TICKS - 20);
+
+        assertTold("While you were away: 2 sales, 20 items, +24 coins");
+        assertEquals(1, host.claims.size());
+    }
+
+    @Test
+    void aSaleAfterTheSummaryIsNewsAfterThePause() {
+        host.stored.put(seller, new ArrayList<>(List.of(OAK)));
+        join(seller);
+        ticks(SaleNotices.JOIN_DELAY_TICKS);
+        sale(seller, STONE);
+
+        ticks(SaleNotices.PAUSE_TICKS - 1);
+        assertEquals(1, host.told.size());
+        ticks(1);
+
+        assertTold("While you were away: 1 sale, 16 items, +19 coins", STONE_NEWS);
+    }
+
+    @Test
+    void aJoinWithoutSalesSaysNothing() {
+        join(seller);
+
+        ticks(200);
+
+        assertEquals(1, host.claims.size());
+        assertTold();
+    }
+
+    @Test
+    void leavingDuringThePauseKeepsTheSaleForTheNextJoin() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        ticks(1);
+        sale(seller, STONE);
+        host.online.remove(seller);
+
+        ticks(200);
+        assertStored(STONE);
+        assertEquals(1, host.claims.size());
+
+        join(seller);
+        ticks(SaleNotices.JOIN_DELAY_TICKS);
+        assertTold(OAK_NEWS, "While you were away: 2 sales, 8 items, +10 coins");
+    }
+
+    @Test
+    void leavingDuringAClaimPutsTheSalesBackForTheNextJoin() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        assertStored();
+        host.online.remove(seller);
+
+        runPosted();
+        assertTold();
+        assertEquals(List.of(List.of(OAK)), host.restores);
+        assertStored(OAK);
+
+        join(seller);
+        ticks(SaleNotices.JOIN_DELAY_TICKS);
+        assertTold("While you were away: 1 sale, 16 items, +19 coins");
+        assertStored();
+        assertEquals(1, host.restores.size());
+    }
+
+    @Test
+    void aReconnectDuringAClaimWaitsForTheRestoreAndTellsEverySaleOnce() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        host.online.remove(seller);
+        join(seller);
+        sale(seller, STONE);
+
+        posted.remove().run();
+        assertEquals(List.of(List.of(OAK)), host.restores);
+        for (int i = 0; i < SaleNotices.JOIN_DELAY_TICKS + 10; i++) {
+            notices.tick();
+        }
+        assertEquals(1, host.claims.size());
+        assertTold();
+
+        runPosted();
+        ticks(1);
+        assertEquals(2, host.claims.size());
+        assertTold("While you were away: 3 sales, 24 items, +29 coins");
+        assertStored();
+        ticks(300);
+        assertEquals(1, host.told.size());
+        assertEquals(1, host.restores.size());
+    }
+
+    @Test
+    void aSecondJoinStartsTheDelayAgain() {
+        host.stored.put(seller, new ArrayList<>(List.of(OAK)));
+        join(seller);
+        ticks(30);
+        join(seller);
+
+        ticks(SaleNotices.JOIN_DELAY_TICKS - 1);
+        assertTold();
+        ticks(1);
+
+        assertTold("While you were away: 1 sale, 16 items, +19 coins");
+    }
+
+    @Test
+    void stoppingPutsClaimedSalesBackWithoutAMessage() {
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+
+        notices.stop();
+        runPosted();
+
+        assertTold();
+        assertEquals(List.of(List.of(OAK)), host.restores);
+        assertStored(OAK);
+    }
+
+    @Test
+    void aBusyRestoreIsTriedAgainUntilTheSalesAreStored() {
+        host.restoreProblems.addAll(List.of(MarketStatus.BUSY, MarketStatus.BUSY));
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        host.online.remove(seller);
+
+        runPosted();
+
+        assertEquals(List.of(List.of(OAK), List.of(OAK), List.of(OAK)), host.restores);
+        assertStored(OAK);
+        assertTold();
+    }
+
+    @Test
+    void aFailedRestoreIsNotRepeatedAndLaterSalesAreStillTold() {
+        host.restoreProblems.add(MarketStatus.FAILED);
+        host.online.add(seller);
+        sale(seller, OAK);
+        notices.tick();
+        host.online.remove(seller);
+        runPosted();
+        assertEquals(1, host.restores.size());
+
+        join(seller);
+        sale(seller, STONE);
+        ticks(SaleNotices.JOIN_DELAY_TICKS);
+
+        assertTold("While you were away: 2 sales, 8 items, +10 coins");
+        assertEquals(1, host.restores.size());
+    }
+
+    @Test
+    void aBusyClaimIsTriedAgainAfterThePause() {
+        host.claimProblems.add(MarketStatus.BUSY);
+        host.online.add(seller);
+        sale(seller, OAK);
+
+        ticks(SaleNotices.PAUSE_TICKS);
+        assertEquals(1, host.claims.size());
+        assertTold();
+        ticks(1);
+
+        assertEquals(2, host.claims.size());
+        assertTold(OAK_NEWS);
+    }
+
+    @Test
+    void aBusyClaimAfterAJoinStillEndsInASummary() {
+        host.claimProblems.add(MarketStatus.BUSY);
+        host.stored.put(seller, new ArrayList<>(List.of(OAK)));
+        join(seller);
+
+        ticks(SaleNotices.JOIN_DELAY_TICKS + SaleNotices.PAUSE_TICKS);
+
+        assertEquals(2, host.claims.size());
+        assertTold("While you were away: 1 sale, 16 items, +19 coins");
+    }
+
+    @Test
+    void aFailedClaimKeepsTheSalesUntilTheNextSale() {
+        host.claimProblems.add(MarketStatus.FAILED);
+        host.online.add(seller);
+        sale(seller, OAK);
+
+        ticks(300);
+        assertEquals(1, host.claims.size());
+        assertTold();
+        assertStored(OAK);
+
+        sale(seller, STONE);
+        ticks(1);
+        assertTold(OAK_NEWS + "\n" + STONE_NEWS);
+    }
+
+    @Test
+    void aClaimThatThrowsKeepsTheSalesUntilTheNextJoin() {
+        host.claimFailure = new IllegalStateException("closed");
+        host.online.add(seller);
+        sale(seller, OAK);
+        ticks(300);
+        assertEquals(1, host.claims.size());
+        assertStored(OAK);
+
+        host.claimFailure = null;
+        join(seller);
+        ticks(SaleNotices.JOIN_DELAY_TICKS);
+
+        assertTold("While you were away: 1 sale, 16 items, +19 coins");
+    }
+
+    @Test
+    void sellersDoNotWaitForEachOther() {
+        UUID other = UUID.randomUUID();
+        host.online.addAll(List.of(seller, other));
+        sale(seller, OAK);
+        ticks(1);
+        sale(seller, DIRT);
+        sale(other, STONE);
+
+        ticks(1);
+
+        assertEquals(List.of(new Told(seller, OAK_NEWS), new Told(other, STONE_NEWS)), host.told);
+        assertStored(DIRT);
+    }
+
+    @Test
+    void newsShowsThreeRowsAndAddsUpTheSalesOfTheRest() {
+        SaleNotice sand = notice("Alex", "Sand", 3, 30, 4);
+        SaleNotice clay = notice("Sam", "Clay", 4, 40, 3);
+        String shown = OAK_NEWS + "\n" + STONE_NEWS + "\n" + DIRT_NEWS;
+
+        assertEquals(shown, SaleNotices.news(List.of(OAK, STONE, DIRT), MONEY));
+        assertEquals(shown + "\nand 7 more sales: +7 coins",
+                SaleNotices.news(List.of(OAK, STONE, DIRT, sand, clay), MONEY));
+        assertEquals(shown + "\nand 1 more sale: +2 coins",
+                SaleNotices.news(List.of(OAK, STONE, DIRT, notice("Kim", "Gravel", 1, 9, 2)), MONEY));
+    }
+
+    @Test
+    void newsWithoutABuyerNameSaysSomeone() {
+        assertEquals("Someone bought 16x Oak Log from your shop: +19 coins",
+                SaleNotices.news(List.of(notice(null, "Oak Log", 1, 16, 19)), MONEY));
+    }
+
+    @Test
+    void summaryIsOneLineWithTheTotalsOfEveryRow() {
+        assertEquals("While you were away: 1 sale, 1 item, +5 coins",
+                SaleNotices.summary(List.of(notice("Alex", "Dirt", 1, 1, 5)), MONEY));
+        assertEquals("While you were away: 12 sales, 340 items, +1250 coins",
+                SaleNotices.summary(List.of(notice("Alex", "Oak Log", 5, 200, 1_000), notice("Sam", "Stone", 4, 100, 200),
+                        notice("Kim", "Dirt", 1, 20, 50), notice(null, "Sand", 1, 10, 0),
+                        notice("Alex", "Clay", 1, 10, 0)), MONEY));
+    }
+
+    @Test
+    void totalsStopAtTheLargestNumber() {
+        SaleNotice full = notice("Alex", "Oak Log", Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE);
+        long max = Long.MAX_VALUE;
+
+        assertEquals("While you were away: " + max + " sales, " + max + " items, +" + max + " coins",
+                SaleNotices.summary(List.of(OAK, full, full), MONEY));
+        assertEquals(OAK_NEWS + "\n" + STONE_NEWS + "\n" + DIRT_NEWS + "\nand " + max + " more sales: +" + max + " coins",
+                SaleNotices.news(List.of(OAK, STONE, DIRT, full, full), MONEY));
+    }
+}
