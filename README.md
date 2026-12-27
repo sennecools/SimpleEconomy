@@ -313,18 +313,23 @@ database from before the update. There are two ways to get it. **Both lose data,
 Everything players did in the world since then is gone.
 
 **Restore only the database.** The mod saves a copy in `<world>/data/simpleeconomy/` right before it updates the database.
-The number after `v` is the old database format, followed by the date and time in UTC:
+The file name tells you the old database format and when the copy was made, in UTC:
 
-| You updated from | Backup file | Works with |
+| Backup file | Database format | JAR you need |
 |---|---|---|
-| 2.1.0 | `economy.sqlite.v2-<yyyyMMddHHmmss>.bak` | 2.1.0 |
-| 2.0.0 | `economy.sqlite.v1-<yyyyMMddHHmmss>.bak` | 2.0.0 and 2.1.0 |
+| `economy.sqlite.v1-<yyyyMMddHHmmss>.bak` | 1 | One that supports format 1 or 2 |
+| `economy.sqlite.v2-<yyyyMMddHHmmss>.bak` | 2 | One that supports format 2 |
+
+Choose the JAR by this format, **not by its version number**. Some builds labelled 2.0.0 support only format 1, others
+support format 2, just like 2.1.0. The safest choice is the exact JAR file you ran right before the update, so keep it. A
+JAR that is too old does not change the database. It keeps the economy off and logs
+`database schema v2 is newer than supported v1`.
 
 1. Stop the server and copy the whole world folder to a safe place.
 2. In `<world>/data/simpleeconomy/`, delete `economy.sqlite`, `economy.sqlite-wal` and `economy.sqlite-shm`. The last two
    may not be there.
-3. Copy the backup file and name the copy `economy.sqlite`.
-4. Put the old JAR back and start the server.
+3. Copy the backup file from the time of the update and name the copy `economy.sqlite`.
+4. Put the matching JAR back and start the server.
 
 > **Warning:** the database goes back to the moment of the update, but the world does not. Every payment, sale, daily
 > reward, coinflip and new listing since then is undone. Items bought or taken out of a shop after the update stay with
