@@ -8,6 +8,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Items;
 
+import java.util.List;
 import java.util.OptionalLong;
 
 final class MarketOrderCreateScreen extends ShopDraftScreen {
@@ -47,11 +48,12 @@ final class MarketOrderCreateScreen extends ShopDraftScreen {
         } else if (item == null || unitPrice <= 0 || total.isEmpty()) {
             set(31, ShopUi.button(Items.GRAY_CONCRETE, ShopUi.text("Choose an item and price", ChatFormatting.GRAY)));
         } else {
-            button(31, ShopUi.button(Items.LIME_CONCRETE, ShopUi.text("Place buy order", ChatFormatting.GREEN),
+            String cost = ShopUi.money(runtime, total.getAsLong());
+            transactionButton(31, "place buy order: " + ListingText.itemCount(quantity) + " for " + cost, List.of(
                     ShopUi.text(quantity + "x " + displayName, ChatFormatting.WHITE),
-                    ShopUi.text("Held in escrow: " + ShopUi.money(runtime, total.getAsLong()), ChatFormatting.GOLD),
+                    ShopUi.text("Held in escrow: " + cost, ChatFormatting.GOLD),
                     ShopUi.text("Balance: " + ShopUi.money(runtime, runtime.economy().getBalance(player.getUUID())),
-                            ChatFormatting.GRAY)), click -> place(runtime));
+                            ChatFormatting.GRAY)), () -> place(runtime));
         }
     }
 

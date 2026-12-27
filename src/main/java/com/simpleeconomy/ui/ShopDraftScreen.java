@@ -12,6 +12,7 @@ import net.minecraft.world.item.Items;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.OptionalLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -130,15 +131,28 @@ abstract class ShopDraftScreen extends ShopView {
     }
 
     final void submitButton(int slot, String label, List<String> problems, Supplier<List<Component>> summary, Runnable action) {
+        if (!blocked(slot, label, problems)) {
+            transactionButton(slot, label.toLowerCase(Locale.ROOT), summary.get(), action);
+        }
+    }
+
+    final void saveButton(int slot, String label, List<String> problems, Supplier<List<Component>> summary, Runnable action) {
+        if (!blocked(slot, label, problems)) {
+            button(slot, ShopUi.button(Items.LIME_CONCRETE, ShopUi.text(label, ChatFormatting.GREEN),
+                    summary.get().toArray(Component[]::new)), click -> action.run());
+        }
+    }
+
+    private boolean blocked(int slot, String label, List<String> problems) {
         if (pending()) {
             set(slot, ShopUi.button(Items.CLOCK, ShopUi.text("Processing...", ChatFormatting.YELLOW)));
         } else if (!problems.isEmpty()) {
             set(slot, ShopUi.button(Items.GRAY_CONCRETE, ShopUi.text(label, ChatFormatting.GRAY),
                     problems.stream().map(line -> ShopUi.text(line, ChatFormatting.RED)).toArray(Component[]::new)));
         } else {
-            button(slot, ShopUi.button(Items.LIME_CONCRETE, ShopUi.text(label, ChatFormatting.GREEN),
-                    summary.get().toArray(Component[]::new)), click -> action.run());
+            return false;
         }
+        return true;
     }
 
     static ItemStack unavailable(String label, String reason) {

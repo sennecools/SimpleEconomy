@@ -82,7 +82,7 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
         budgetButton(runtime);
         categoryButton(31);
         backButton(36, back);
-        submitButton(40, "Save listing", problems(),
+        saveButton(40, "Save listing", problems(),
                 () -> List.of(ShopUi.text(terms.offerSentence(), ChatFormatting.GOLD)), () -> save(runtime));
         listingId.ifPresent(id -> button(44, ShopUi.button(Items.TNT, ShopUi.text("Remove listing", ChatFormatting.RED)),
                 click -> confirmRemove(id)));
@@ -181,7 +181,7 @@ final class ShopAdminListingScreen extends ShopDraftScreen {
     }
 
     private void confirmRemove(UUID id) {
-        new ShopConfirmScreen(player, "Remove listing?",
+        ShopConfirmScreen.admin(player, "Remove listing?",
                 runtime -> ShopUi.button(Items.TNT, ShopUi.text("Remove " + displayName, ChatFormatting.RED)),
                 screen -> EconomyRuntime.current().ifPresent(runtime -> {
                     if (!Permissions.check(player, Permissions.ADMIN_SHOP)) {
