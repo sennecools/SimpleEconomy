@@ -1,18 +1,22 @@
 package com.simpleeconomy.ui;
 
 import com.mojang.authlib.GameProfile;
+import com.simpleeconomy.command.EconomyRuntime;
+import com.simpleeconomy.command.Permissions;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedPlayerList;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.thread.BlockableEventLoop;
 import net.minecraft.world.MenuProvider;
@@ -27,14 +31,22 @@ import net.minecraft.world.phys.Vec3;
 //? if >=1.21.5 {
 /*import net.minecraft.world.entity.EntityEquipment;
 *///?}
+//? if neoforge {
+import net.neoforged.neoforge.server.permission.PermissionAPI;
+import net.neoforged.neoforge.server.permission.handler.DefaultPermissionHandler;
+import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
+//?}
 import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Queue;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,6 +71,24 @@ final class MenuTestKit {
 
     static boolean merge(AbstractContainerMenu menu, ItemStack stack, int end) {
         return new Merger(menu).merge(stack, end);
+    }
+
+    // An economy without storage: enough for views that only check that one is running.
+    static void startEconomy() throws ReflectiveOperationException {
+        //? if neoforge {
+        Unsafe unsafe = unsafe();
+        long handle = unsafe.objectFieldOffset(Permissions.Node.class.getDeclaredField("handle"));
+        PermissionNode<?> shop = (PermissionNode<?>) unsafe.getObject(Permissions.SHOP, handle);
+        putStatic(PermissionAPI.class, "activeHandler", new DefaultPermissionHandler(List.of(shop)));
+        //?}
+        putStatic(EconomyRuntime.class, "current", allocate(EconomyRuntime.class));
+    }
+
+    static void stopEconomy() throws ReflectiveOperationException {
+        putStatic(EconomyRuntime.class, "current", null);
+        //? if neoforge {
+        putStatic(PermissionAPI.class, "activeHandler", null);
+        //?}
     }
 
     private static final class Merger extends AbstractContainerMenu {
@@ -87,6 +117,7 @@ final class MenuTestKit {
         Inventory inventory;
         boolean dead;
         boolean gone;
+        List<Component> messages;
         private Queue<Runnable> serverTasks;
 
         private TestPlayer(MinecraftServer server, ServerLevel level, GameProfile profile, ClientInformation information) {
@@ -101,8 +132,14 @@ final class MenuTestKit {
             player.inventory = new Inventory(player);
             //?}
             player.serverTasks = new ArrayDeque<>();
+            player.messages = new ArrayList<>();
             DedicatedServer server = allocate(DedicatedServer.class);
             put(server, BlockableEventLoop.class, "pendingRunnables", player.serverTasks);
+            PlayerList players = allocate(DedicatedPlayerList.class);
+            Map<UUID, ServerPlayer> online = new HashMap<>();
+            online.put(player.getUUID(), player);
+            put(players, PlayerList.class, "playersByUUID", online);
+            put(server, MinecraftServer.class, "playerList", players);
             ServerLevel level = allocate(ServerLevel.class);
             put(level, ServerLevel.class, "server", server);
             put(player, Entity.class, "level", level);
@@ -153,6 +190,7 @@ final class MenuTestKit {
 
         @Override
         public void sendSystemMessage(Component message) {
+            messages.add(message);
         }
 
         @Override
@@ -210,5 +248,11 @@ final class MenuTestKit {
     private static void put(Object target, Class<?> owner, String field, Object value) throws ReflectiveOperationException {
         Unsafe unsafe = unsafe();
         unsafe.putObject(target, unsafe.objectFieldOffset(owner.getDeclaredField(field)), value);
+    }
+
+    private static void putStatic(Class<?> owner, String field, Object value) throws ReflectiveOperationException {
+        Unsafe unsafe = unsafe();
+        Field target = owner.getDeclaredField(field);
+        unsafe.putObjectVolatile(unsafe.staticFieldBase(target), unsafe.staticFieldOffset(target), value);
     }
 }

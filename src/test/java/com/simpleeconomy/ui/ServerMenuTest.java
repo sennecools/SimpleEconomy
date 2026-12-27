@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static com.simpleeconomy.ui.MenuTestKit.assertGivesNothing;
@@ -212,6 +213,108 @@ class ServerMenuTest {
     }
 
     @Test
+    void anOrdinaryButtonIgnoresShiftClicks() {
+        menu.clicked(ICON, 0, ClickType.QUICK_MOVE, player);
+        menu.clicked(ICON, 1, ClickType.QUICK_MOVE, player);
+
+        assertEquals(List.of(), view.clicks);
+        assertEquals(List.of(), view.shiftClicks);
+    }
+
+    @Test
+    void scrollingOverAShiftButtonNeverConfirms() {
+        acceptShiftOnTheIcon();
+        List<ItemStack> before = player.contents();
+        for (int step = 0; step < 3; step++) {
+            menu.clicked(ICON, 0, ClickType.PICKUP, player);
+            menu.clicked(SIZE, 1, ClickType.PICKUP, player);
+            menu.clicked(ICON, 0, ClickType.PICKUP, player);
+        }
+
+        assertEquals(List.of(), view.shiftClicks);
+        assertEquals(Collections.nCopies(6, new MenuClick(player, ICON, ClickKind.LEFT)), view.clicks);
+        assertEquals(Collections.nCopies(3, new MenuClick(player, SIZE, ClickKind.RIGHT)), view.inventoryClicks);
+        assertTrue(menu.getCarried().isEmpty());
+        player.assertContents(before, "scrolling");
+        assertDisplay(menu, view);
+    }
+
+    @Test
+    void aShiftLeftClickReachesAShiftButtonOnce() {
+        acceptShiftOnTheIcon();
+        List<ItemStack> before = player.contents();
+        menu.clicked(ICON, 0, ClickType.QUICK_MOVE, player);
+
+        assertEquals(List.of(new MenuClick(player, ICON, ClickKind.SHIFT_LEFT)), view.shiftClicks);
+        assertEquals(List.of(), view.clicks);
+        assertTrue(menu.getCarried().isEmpty());
+        player.assertContents(before, "shift-click");
+        assertDisplay(menu, view);
+    }
+
+    @Test
+    void noOtherClickCountsAsAShiftLeftClick() {
+        acceptShiftOnTheIcon();
+        for (ClickType type : ClickType.values()) {
+            for (int button = 0; button < 9; button++) {
+                if (type != ClickType.QUICK_MOVE || button != 0) {
+                    menu.clicked(ICON, button, type, player);
+                    assertEquals(List.of(), view.shiftClicks, type + " button " + button);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aShiftClickElsewhereReachesNothing() {
+        acceptShiftOnTheIcon();
+        for (int index : new int[] {PLAIN, EMPTY, SIZE, FIRST_HOTBAR, -999}) {
+            menu.clicked(index, 0, ClickType.QUICK_MOVE, player);
+            menu.clicked(index, 1, ClickType.QUICK_MOVE, player);
+        }
+
+        assertEquals(List.of(), view.shiftClicks);
+        assertEquals(List.of(), view.clicks);
+        assertEquals(List.of(), view.inventoryClicks);
+    }
+
+    @Test
+    void redrawingAsAnOrdinaryButtonDropsTheShiftClick() {
+        acceptShiftOnTheIcon();
+        view.acceptsShift = false;
+        ServerMenu.redraw(player);
+        menu.clicked(ICON, 0, ClickType.QUICK_MOVE, player);
+        menu.clicked(ICON, 0, ClickType.PICKUP, player);
+
+        assertEquals(List.of(), view.shiftClicks);
+        assertEquals(List.of(new MenuClick(player, ICON, ClickKind.LEFT)), view.clicks);
+    }
+
+    @Test
+    void drawingOverAShiftButtonDropsItsShiftClick() {
+        acceptShiftOnTheIcon();
+        view.drawsOver = true;
+        ServerMenu.redraw(player);
+        menu.clicked(ICON, 0, ClickType.QUICK_MOVE, player);
+
+        assertEquals(List.of(), view.shiftClicks);
+        assertEquals(List.of(), view.clicks);
+    }
+
+    @Test
+    void theNextViewDropsTheShiftButton() {
+        acceptShiftOnTheIcon();
+        TestView next = new TestView("Test", ROWS, Items.EMERALD);
+        ServerMenu.open(player, next);
+        menu.clicked(ICON, 0, ClickType.QUICK_MOVE, player);
+
+        assertSame(menu, player.containerMenu);
+        assertEquals(List.of(), view.shiftClicks);
+        assertEquals(List.of(), next.shiftClicks);
+        assertEquals(List.of(), next.clicks);
+    }
+
+    @Test
     void redrawingShowsTheNewIcons() {
         view.icon = Items.EMERALD;
         view.count = 3;
@@ -289,6 +392,11 @@ class ServerMenuTest {
         assertFalse(menu.stillValid(player));
     }
 
+    private void acceptShiftOnTheIcon() {
+        view.acceptsShift = true;
+        ServerMenu.redraw(player);
+    }
+
     private void assertEmptyContainers() {
         assertTrue(menu.getContainer().isEmpty());
         for (int index = 0; index < SIZE; index++) {
@@ -314,11 +422,14 @@ class ServerMenuTest {
         private final String title;
         private final int rows;
         private final List<MenuClick> clicks = new ArrayList<>();
+        private final List<MenuClick> shiftClicks = new ArrayList<>();
         private final List<MenuClick> inventoryClicks = new ArrayList<>();
         private final List<ItemStack> drawn = new ArrayList<>();
         private Item icon;
         private int count = 2;
         private int buttonSlot = ICON;
+        private boolean acceptsShift;
+        private boolean drawsOver;
         private int closed;
 
         private TestView(String title, int rows, Item icon) {
@@ -341,11 +452,16 @@ class ServerMenuTest {
         public void draw(MenuCanvas canvas) {
             set(canvas, ICON, new ItemStack(icon, count));
             set(canvas, PLAIN, new ItemStack(Items.PAPER));
+            if (drawsOver) {
+                canvas.set(ICON, new ItemStack(icon, count));
+            }
         }
 
         private void set(MenuCanvas canvas, int slot, ItemStack stack) {
             drawn.add(stack);
-            if (slot == buttonSlot) {
+            if (slot == buttonSlot && acceptsShift) {
+                canvas.set(slot, stack, clicks::add, shiftClicks::add);
+            } else if (slot == buttonSlot) {
                 canvas.set(slot, stack, clicks::add);
             } else {
                 canvas.set(slot, stack);
