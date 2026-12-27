@@ -3,6 +3,8 @@ package com.simpleeconomy.ui;
 import com.simpleeconomy.core.Money;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -19,6 +21,13 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
         if (bundleSize < 1) {
             throw new IllegalArgumentException("bundleSize must be at least 1: " + bundleSize);
         }
+    }
+
+    /** The item's own lines, shortened if needed so that every fact of the server fits after them. */
+    static <T> List<T> lore(List<T> own, List<T> facts, int maxLines) {
+        List<T> lines = new ArrayList<>(own.subList(0, Math.min(own.size(), maxLines - facts.size())));
+        lines.addAll(facts);
+        return List.copyOf(lines);
     }
 
     static String itemCount(long items) {

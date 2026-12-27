@@ -55,9 +55,8 @@ final class ShopUi {
             return Icons.button(Items.BARRIER, text("Unknown item: " + name, ChatFormatting.RED), lore);
         }
         stack.setCount((int) Math.max(1, Math.min(amount, stack.getMaxStackSize())));
-        List<Component> lines = new ArrayList<>(stack.getOrDefault(DataComponents.LORE, ItemLore.EMPTY).lines());
-        lines.addAll(lore);
-        stack.set(DataComponents.LORE, new ItemLore(List.copyOf(lines.subList(0, Math.min(lines.size(), ItemLore.MAX_LINES)))));
+        List<Component> own = stack.getOrDefault(DataComponents.LORE, ItemLore.EMPTY).lines();
+        stack.set(DataComponents.LORE, new ItemLore(ListingText.lore(own, lore, ItemLore.MAX_LINES)));
         return stack;
     }
 

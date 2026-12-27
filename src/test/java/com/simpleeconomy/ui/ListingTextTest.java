@@ -3,6 +3,9 @@ package com.simpleeconomy.ui;
 import com.simpleeconomy.core.Money;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.regex.Matcher;
@@ -20,6 +23,7 @@ class ListingTextTest {
     private static final Money WHOLE = new Money(new Money.Currency("gem", "gems", "", true, 0, true, true));
     private static final Pattern CLIENT_3_4_0 = Pattern.compile("Price: (.+) each");
     private static final long MAX_ITEMS = 10_000;
+    private static final int MAX_LORE = 256;
 
     private static ListingText unlimited(Money money, long price, long bundleSize) {
         return new ListingText(money::format, price, bundleSize, OptionalLong.empty(), MAX_ITEMS);
@@ -217,6 +221,30 @@ class ListingTextTest {
         assertEquals("Price for 1 item", text.pricePrompt());
         assertEquals("Put in stock: Unlimited", text.stockLabel());
         assertEquals("The stock is unlimited.", text.stockSentence());
+    }
+
+    @Test
+    void longItemLoreNeverPushesOutTheServerFacts() {
+        ListingText text = stocked(2_000, 16, 28);
+        List<String> facts = List.of(text.priceLine(), text.perPurchaseLine(), text.stockLine(), "Shop: Wood (Alex)", "Click to view");
+        List<String> fake = List.of("Price: 1 coin for 64 items, under 0.02 coins each", "Per purchase: 64 items", "Stock: 999");
+        int room = MAX_LORE - facts.size();
+        for (int size : new int[] {0, 1, 3, room - 1, room, room + 1, MAX_LORE - 1, MAX_LORE}) {
+            List<String> own = new ArrayList<>(Collections.nCopies(size, "A story about this item"));
+            for (int i = 0; i < Math.min(size, fake.size()); i++) {
+                own.set(size - 1 - i, fake.get(fake.size() - 1 - i));
+                own.set(i, fake.get(i));
+            }
+
+            List<String> lore = ListingText.lore(own, facts, MAX_LORE);
+
+            int kept = Math.min(size, room);
+            assertEquals(kept + facts.size(), lore.size(), "own lines: " + size);
+            assertEquals(own.subList(0, kept), lore.subList(0, kept), "own lines: " + size);
+            assertEquals(facts, lore.subList(kept, lore.size()), "own lines: " + size);
+            String shownPrice = lore.stream().filter(line -> CLIENT_3_4_0.matcher(line).matches()).reduce((a, b) -> b).orElseThrow();
+            assertEquals(text.priceLine(), shownPrice, "own lines: " + size);
+        }
     }
 
     @Test
