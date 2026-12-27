@@ -8,7 +8,6 @@ import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 //?}
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.MenuProvider;
-import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -21,6 +20,7 @@ import net.minecraft.world.item.ItemStack;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -28,14 +28,16 @@ import java.util.function.Consumer;
 public final class ServerMenu extends ChestMenu {
     private final ServerPlayer player;
     private final Component title;
+    private final List<DisplaySlot> display;
     private MenuView view;
     private Map<Integer, Consumer<MenuClick>> handlers = Map.of();
     private boolean released;
 
     private ServerMenu(int containerId, Inventory inventory, int rows, Component title, MenuView view) {
-        super(type(rows), containerId, inventory, new SimpleContainer(rows * 9), rows);
+        super(type(rows), containerId, inventory, new EmptyContainer(rows * 9), rows);
         this.player = (ServerPlayer) inventory.player;
         this.title = title;
+        this.display = DisplaySlot.replace(slots, rows * 9);
         this.view = view;
         render();
     }
@@ -166,10 +168,10 @@ public final class ServerMenu extends ChestMenu {
     }
 
     private void render() {
-        Canvas canvas = new Canvas(player, getRowCount() * 9);
+        Canvas canvas = new Canvas(player, display.size());
         view.draw(canvas);
         for (int slot = 0; slot < canvas.items.length; slot++) {
-            getContainer().setItem(slot, canvas.items[slot]);
+            display.get(slot).show(canvas.items[slot]);
         }
         handlers = Map.copyOf(canvas.handlers);
     }
