@@ -4,9 +4,7 @@ import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.config.MarketSettings;
 import com.simpleeconomy.market.ListingRecord;
 import com.simpleeconomy.market.ListingState;
-import com.simpleeconomy.market.MarketResult;
 import com.simpleeconomy.market.MarketStatus;
-import com.simpleeconomy.market.ShopRecord;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -17,7 +15,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 final class ShopListingScreen extends ShopView {
     private static final long[] PRESETS = {1, 16, 64};
@@ -41,11 +38,14 @@ final class ShopListingScreen extends ShopView {
         return 4;
     }
 
+    private Optional<ListingRecord> active(EconomyRuntime runtime) {
+        return runtime.market().view().listing(listingId).filter(listing -> listing.state() == ListingState.ACTIVE);
+    }
+
     @Override
     void render(EconomyRuntime runtime) {
         backButton(27, back);
-        Optional<ListingRecord> found = runtime.market().view().listing(listingId)
-                .filter(listing -> listing.state() == ListingState.ACTIVE);
+        Optional<ListingRecord> found = active(runtime);
         boolean own = found.flatMap(listing -> runtime.market().view().shop(listing.shopId()))
                 .filter(shop -> ShopUi.owns(shop, player.getUUID()))
                 .isPresent();
@@ -60,17 +60,42 @@ final class ShopListingScreen extends ShopView {
         }
         restockButtons(runtime, listing);
         withdrawButtons(runtime, listing);
-        button(16, ShopUi.button(Items.SUNFLOWER, ShopUi.text("Change price", ChatFormatting.GOLD),
-                        ShopUi.text("Now: " + ShopUi.money(runtime, listing.unitPrice()), ChatFormatting.GRAY)),
-                click -> promptMoney(runtime, "New unit price", listing.unitPrice(),
-                        runtime.config().current().market().maxUnitPrice(), price -> {
-                            show();
-                            run(runtime.market().changePrice(player.getUUID(), listingId, listing.revision(), price),
-                                    "Price updated");
-                        }));
+        termsButtons(runtime, listing);
         featureButton(runtime, listing);
         button(34, ShopUi.button(Items.TNT, ShopUi.text("Remove listing", ChatFormatting.RED),
                 ShopUi.text("Remaining stock goes to /inbox", ChatFormatting.GRAY)), click -> confirmRemove(listing));
+    }
+
+    private void termsButtons(EconomyRuntime runtime, ListingRecord listing) {
+        MarketSettings settings = runtime.config().current().market();
+        ListingText text = ShopUi.listingText(runtime, listing);
+        Component now = ShopUi.text(text.nowLine(), ChatFormatting.GRAY);
+        button(16, ShopUi.button(Items.SUNFLOWER, ShopUi.text("Change price", ChatFormatting.GOLD), now),
+                click -> promptMoney(runtime, text.pricePrompt(), listing.price(), settings.maxUnitPrice(),
+                        price -> changeTerms(listing, price, listing.bundleSize())));
+        button(18, ShopUi.button(Items.HOPPER, ShopUi.text(text.bundleLabel(), ChatFormatting.GOLD), now),
+                click -> promptNumber(text.bundlePrompt(), listing.bundleSize(), settings.maxListingStock(),
+                        bundleSize -> changeTerms(listing, listing.price(), bundleSize)));
+    }
+
+    private void changeTerms(ListingRecord seen, long price, long bundleSize) {
+        show();
+        EconomyRuntime.current().ifPresent(runtime -> submit(
+                runtime.market().changeTerms(player.getUUID(), listingId, seen.revision(), price, bundleSize),
+                (current, result) -> {
+                    if (result.status() == MarketStatus.SUCCESS) {
+                        ListingText saved = ShopUi.listingText(runtime, result.value().orElseThrow());
+                        Feedback.success(current, ShopUi.text(saved.offerSentence(), ChatFormatting.GREEN));
+                        saved.restLine().ifPresent(line ->
+                                Feedback.info(current, ShopUi.text(line, ChatFormatting.YELLOW)));
+                        return;
+                    }
+                    ShopUi.fail(current, result.status());
+                    if (result.status() == MarketStatus.STALE_TERMS) {
+                        active(runtime).ifPresent(latest -> Feedback.info(current,
+                                ShopUi.text(ShopUi.listingText(runtime, latest).nowLine(), ChatFormatting.YELLOW)));
+                    }
+                }));
     }
 
     private void restockButtons(EconomyRuntime runtime, ListingRecord listing) {
@@ -78,32 +103,43 @@ final class ShopListingScreen extends ShopView {
         long space = Math.max(0, runtime.config().current().market().maxListingStock() - listing.stock().orElse(0));
         long max = Math.min(held, space);
         for (int i = 0; i < PRESETS.length; i++) {
-            restockButton(10 + i, PRESETS[i], "Restock " + PRESETS[i], max);
+            restockButton(10 + i, PRESETS[i], "Restock " + ListingText.itemCount(PRESETS[i]), held, space);
         }
-        restockButton(13, max, "Restock all (" + max + ")", max);
-        if (max > 0) {
-            button(14, ShopUi.button(Items.NAME_TAG, ShopUi.text("Restock custom amount", ChatFormatting.GREEN)),
-                    click -> promptNumber("Restock how many?", max, quantity -> {
-                        show();
-                        restock(quantity);
-                    }));
+        if (max == 0) {
+            restockButton(13, 1, "Restock all", held, space);
+            return;
+        }
+        restockButton(13, max, "Restock all (" + max + ")", held, space);
+        button(14, ShopUi.button(Items.NAME_TAG, ShopUi.text("Restock custom amount", ChatFormatting.GREEN),
+                        ShopUi.text("Up to " + ListingText.itemCount(max), ChatFormatting.GRAY)),
+                click -> promptNumber("Restock how many?", max, quantity -> {
+                    show();
+                    restock(quantity);
+                }));
+    }
+
+    private void restockButton(int slot, long quantity, String label, long held, long space) {
+        if (quantity > held) {
+            set(slot, unavailable(label, "you have " + (held == 0 ? "none" : "only " + held)));
+        } else if (quantity > space) {
+            set(slot, unavailable(label, space == 0 ? "the listing is full" : "room for only " + space + " more"));
+        } else {
+            button(slot, ShopUi.button(Items.LIME_DYE, ShopUi.text(label, ChatFormatting.GREEN)),
+                    click -> restock(quantity));
         }
     }
 
-    private void restockButton(int slot, long quantity, String label, long max) {
-        if (quantity > 0 && quantity <= max) {
-            button(slot, ShopUi.button(Items.LIME_DYE, ShopUi.text(label, ChatFormatting.GREEN)),
-                    click -> restock(quantity));
-        } else {
-            set(slot, ShopUi.button(Items.GRAY_DYE, ShopUi.text(label + " unavailable", ChatFormatting.GRAY)));
-        }
+    private static ItemStack unavailable(String label, String reason) {
+        return ShopUi.button(Items.GRAY_DYE, ShopUi.text(label, ChatFormatting.GRAY),
+                ShopUi.text("Unavailable: " + reason, ChatFormatting.RED));
     }
 
     private void restock(long quantity) {
         EconomyRuntime.current().ifPresent(runtime ->
                 submit(runtime.market().restock(InventoryPort.of(player), listingId, quantity), (current, result) -> {
                     if (result.status() == MarketStatus.SUCCESS) {
-                        Feedback.success(current, ShopUi.text("Restocked " + quantity, ChatFormatting.GREEN));
+                        Feedback.success(current, ShopUi.text("Restocked " + ListingText.itemCount(quantity),
+                                ChatFormatting.GREEN));
                     } else {
                         ShopUi.failDeposit(current, result.status());
                     }
@@ -113,54 +149,57 @@ final class ShopListingScreen extends ShopView {
     private void withdrawButtons(EconomyRuntime runtime, ListingRecord listing) {
         long stock = listing.stock().orElse(0);
         for (int i = 0; i < PRESETS.length; i++) {
-            withdrawButton(19 + i, PRESETS[i], "Withdraw " + PRESETS[i], stock);
+            withdrawButton(19 + i, PRESETS[i], "Withdraw " + ListingText.itemCount(PRESETS[i]), stock);
+        }
+        if (stock == 0) {
+            withdrawButton(22, 1, "Withdraw all", stock);
+            return;
         }
         withdrawButton(22, stock, "Withdraw all (" + stock + ")", stock);
-        if (stock > 0) {
-            button(23, ShopUi.button(Items.NAME_TAG, ShopUi.text("Withdraw custom amount", ChatFormatting.YELLOW)),
-                    click -> promptNumber("Withdraw how many?", stock, quantity -> {
-                        show();
-                        withdraw(quantity);
-                    }));
-        }
+        button(23, ShopUi.button(Items.NAME_TAG, ShopUi.text("Withdraw custom amount", ChatFormatting.YELLOW),
+                        ShopUi.text("Up to " + ListingText.itemCount(stock), ChatFormatting.GRAY)),
+                click -> promptNumber("Withdraw how many?", stock, quantity -> {
+                    show();
+                    withdraw(quantity);
+                }));
     }
 
     private void withdrawButton(int slot, long quantity, String label, long stock) {
-        if (quantity > 0 && quantity <= stock) {
+        if (quantity > stock) {
+            set(slot, unavailable(label, (stock == 0 ? "none" : "only " + stock) + " in stock"));
+        } else {
             button(slot, ShopUi.button(Items.ORANGE_DYE, ShopUi.text(label, ChatFormatting.YELLOW),
                     ShopUi.text("Items go to /inbox", ChatFormatting.GRAY)), click -> withdraw(quantity));
-        } else {
-            set(slot, ShopUi.button(Items.GRAY_DYE, ShopUi.text(label + " unavailable", ChatFormatting.GRAY)));
         }
     }
 
     private void withdraw(long quantity) {
-        EconomyRuntime.current().ifPresent(runtime -> run(
-                runtime.market().withdrawStock(player.getUUID(), listingId, quantity),
-                "Moved " + quantity + " to /inbox"));
-    }
-
-    private void run(CompletableFuture<MarketResult<ListingRecord>> operation, String success) {
-        submit(operation, (current, result) -> {
-            if (result.status() == MarketStatus.SUCCESS) {
-                Feedback.success(current, ShopUi.text(success, ChatFormatting.GREEN));
-            } else {
-                ShopUi.fail(current, result.status());
-            }
-        });
+        EconomyRuntime.current().ifPresent(runtime ->
+                submit(runtime.market().withdrawStock(player.getUUID(), listingId, quantity), (current, result) -> {
+                    if (result.status() == MarketStatus.SUCCESS) {
+                        Feedback.success(current, ShopUi.text("Moved " + ListingText.itemCount(quantity) + " to /inbox",
+                                ChatFormatting.GREEN));
+                    } else {
+                        ShopUi.fail(current, result.status());
+                    }
+                }));
     }
 
     private ItemStack icon(EconomyRuntime runtime, ListingRecord listing, List<Component> extra) {
-        List<Component> lore = new ArrayList<>();
-        lore.add(ShopUi.text("Price: " + ShopUi.money(runtime, listing.unitPrice()) + " each", ChatFormatting.GOLD));
-        lore.add(ShopUi.text("Stock: " + ShopUi.stock(listing), ChatFormatting.GRAY));
-        lore.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
+        List<Component> details = new ArrayList<>();
+        details.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
         if (ShopUi.featured(runtime, listing)) {
-            lore.add(ShopUi.text("Featured until " + ShopUi.date(listing.featuredUntil().getAsLong()),
+            details.add(ShopUi.text("Featured until " + ShopUi.date(listing.featuredUntil().getAsLong()),
                     ChatFormatting.LIGHT_PURPLE));
         }
-        lore.addAll(extra);
-        return ShopUi.item(player, listing.item(), listing.displayName(), listing.stock().orElse(1), lore);
+        details.addAll(extra);
+        return ShopUi.listingIcon(runtime, player, listing, details);
+    }
+
+    private ItemStack confirmIcon(EconomyRuntime runtime, ListingRecord seen, List<Component> extra) {
+        // The same revision has the same terms but can have newer stock.
+        ListingRecord shown = active(runtime).filter(latest -> latest.revision() == seen.revision()).orElse(seen);
+        return icon(runtime, shown, extra);
     }
 
     private void featureButton(EconomyRuntime runtime, ListingRecord listing) {
@@ -186,7 +225,7 @@ final class ShopListingScreen extends ShopView {
     private void confirmFeature(ListingRecord listing) {
         new ShopConfirmScreen(player, "Feature listing?", runtime -> {
             MarketSettings settings = runtime.config().current().market();
-            return icon(runtime, listing, List.of(
+            return confirmIcon(runtime, listing, List.of(
                     ShopUi.text("Feature for " + duration(settings.featuredDurationSeconds()), ChatFormatting.LIGHT_PURPLE),
                     ShopUi.text("Cost: " + ShopUi.money(runtime, settings.featuredPrice()), ChatFormatting.GOLD),
                     ShopUi.text("Balance: " + ShopUi.money(runtime,
@@ -207,7 +246,7 @@ final class ShopListingScreen extends ShopView {
 
     private void confirmRemove(ListingRecord listing) {
         new ShopConfirmScreen(player, "Remove listing?",
-                runtime -> icon(runtime, listing, List.of(
+                runtime -> confirmIcon(runtime, listing, List.of(
                         ShopUi.text("Remaining stock goes to /inbox", ChatFormatting.RED))),
                 screen -> EconomyRuntime.current().ifPresent(runtime -> screen.submit(
                         runtime.market().removeListing(player.getUUID(), listingId, listing.revision()),

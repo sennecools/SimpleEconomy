@@ -125,16 +125,13 @@ public final class ShopManageScreen extends ShopView {
     }
 
     private ItemStack icon(EconomyRuntime runtime, ListingRecord listing) {
-        List<Component> lore = new ArrayList<>();
-        lore.add(ShopUi.text("Price: " + ShopUi.money(runtime, listing.unitPrice()) + " each", ChatFormatting.GOLD));
-        boolean empty = listing.stock().isPresent() && listing.stock().getAsLong() == 0;
-        lore.add(ShopUi.text("Stock: " + ShopUi.stock(listing), empty ? ChatFormatting.RED : ChatFormatting.GRAY));
-        lore.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
+        List<Component> details = new ArrayList<>();
+        details.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
         if (ShopUi.featured(runtime, listing)) {
-            lore.add(ShopUi.text("Featured", ChatFormatting.LIGHT_PURPLE));
+            details.add(ShopUi.text("Featured", ChatFormatting.LIGHT_PURPLE));
         }
-        lore.add(ShopUi.text("Click to manage", ChatFormatting.YELLOW));
-        return ShopUi.item(player, listing.item(), listing.displayName(), listing.stock().orElse(1), lore);
+        details.add(ShopUi.text("Click to manage", ChatFormatting.YELLOW));
+        return ShopUi.listingIcon(runtime, player, listing, details);
     }
 
     private void sell() {
