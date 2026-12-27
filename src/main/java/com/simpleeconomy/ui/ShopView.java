@@ -4,10 +4,13 @@ import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.command.Permissions;
 import com.simpleeconomy.core.Money;
 import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -20,6 +23,7 @@ abstract class ShopView implements MenuView {
     protected final ServerPlayer player;
     private MenuCanvas canvas;
     private boolean pending;
+    private boolean hinted;
 
     ShopView(ServerPlayer player) {
         this.player = player;
@@ -87,6 +91,34 @@ abstract class ShopView implements MenuView {
                 action.accept(click);
             }
         });
+    }
+
+    /** A button that moves money or items for good; only a left shift-click runs it, so scrolling over it cannot. */
+    final void transactionButton(int slot, String action, List<Component> details, Runnable confirm) {
+        Component instruction = ShopUi.text("Shift-click to " + action, ChatFormatting.YELLOW);
+        List<Component> lore = new ArrayList<>();
+        lore.add(instruction);
+        lore.addAll(details);
+        canvas.set(slot, Icons.button(Items.LIME_CONCRETE, ShopUi.text("Shift-click", ChatFormatting.GREEN), lore), click -> {
+            if (ready()) {
+                hint(instruction);
+            }
+        }, click -> {
+            if (ready()) {
+                Feedback.click(player);
+                confirm.run();
+            }
+        });
+    }
+
+    // One chat line per screen; the button keeps showing the instruction.
+    private void hint(Component instruction) {
+        if (hinted) {
+            Feedback.play(player, SoundEvents.VILLAGER_NO, 0.5f, 1.0f);
+        } else {
+            hinted = true;
+            Feedback.error(player, instruction);
+        }
     }
 
     final void backButton(int slot, Runnable back) {

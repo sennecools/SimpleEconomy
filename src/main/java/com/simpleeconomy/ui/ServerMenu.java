@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 public final class ServerMenu extends ChestMenu {
@@ -31,6 +32,7 @@ public final class ServerMenu extends ChestMenu {
     private final List<DisplaySlot> display;
     private MenuView view;
     private Map<Integer, Consumer<MenuClick>> handlers = Map.of();
+    private Map<Integer, Consumer<MenuClick>> shiftHandlers = Map.of();
     private boolean released;
 
     private ServerMenu(int containerId, Inventory inventory, int rows, Component title, MenuView view) {
@@ -113,19 +115,25 @@ public final class ServerMenu extends ChestMenu {
             resendOffhand(player);
         }
         ClickKind kind = kind(button, clickType);
-        if (kind == null || slotId < 0 || slotId >= slots.size()) {
-            sendAllDataToRemote();
-            return;
-        }
-        MenuClick click = new MenuClick(player, slotId, kind);
-        if (slotId >= getRowCount() * 9) {
-            view.clickPlayerInventory(click);
-        } else if (handlers.containsKey(slotId)) {
-            handlers.get(slotId).accept(click);
-        }
+        Optional<Consumer<MenuClick>> handler = handler(slotId, kind);
+        handler.ifPresent(action -> action.accept(new MenuClick(player, slotId, kind)));
         if (player.containerMenu == player.inventoryMenu) {
             player.inventoryMenu.sendAllDataToRemote();
+        } else if (player.containerMenu == this && (handler.isEmpty() || kind == ClickKind.SHIFT_LEFT)) {
+            // The client already moved the icon to the cursor or the inventory on its side.
+            sendAllDataToRemote();
         }
+    }
+
+    private Optional<Consumer<MenuClick>> handler(int slotId, ClickKind kind) {
+        if (kind == null || slotId < 0 || slotId >= slots.size()) {
+            return Optional.empty();
+        }
+        boolean shift = kind == ClickKind.SHIFT_LEFT;
+        if (slotId >= getRowCount() * 9) {
+            return shift ? Optional.empty() : Optional.of(view::clickPlayerInventory);
+        }
+        return Optional.ofNullable((shift ? shiftHandlers : handlers).get(slotId));
     }
 
     @Override
@@ -174,13 +182,15 @@ public final class ServerMenu extends ChestMenu {
             display.get(slot).show(canvas.items[slot]);
         }
         handlers = Map.copyOf(canvas.handlers);
+        shiftHandlers = Map.copyOf(canvas.shiftHandlers);
     }
 
     private static ClickKind kind(int button, ClickType clickType) {
-        if (clickType != ClickType.PICKUP || button != 0 && button != 1) {
-            return null;
-        }
-        return button == 0 ? ClickKind.LEFT : ClickKind.RIGHT;
+        return switch (clickType) {
+            case PICKUP -> button == 0 ? ClickKind.LEFT : button == 1 ? ClickKind.RIGHT : null;
+            case QUICK_MOVE -> button == 0 ? ClickKind.SHIFT_LEFT : null;
+            default -> null;
+        };
     }
 
     private static MenuType<?> type(int rows) {
@@ -199,6 +209,7 @@ public final class ServerMenu extends ChestMenu {
         private final ServerPlayer viewer;
         private final ItemStack[] items;
         private final Map<Integer, Consumer<MenuClick>> handlers = new HashMap<>();
+        private final Map<Integer, Consumer<MenuClick>> shiftHandlers = new HashMap<>();
 
         private Canvas(ServerPlayer viewer, int size) {
             this.viewer = viewer;
@@ -213,9 +224,16 @@ public final class ServerMenu extends ChestMenu {
         }
 
         @Override
+        public void set(int slot, ItemStack icon, Consumer<MenuClick> onClick, Consumer<MenuClick> onShiftClick) {
+            set(slot, icon, onClick);
+            shiftHandlers.put(slot, Objects.requireNonNull(onShiftClick));
+        }
+
+        @Override
         public void set(int slot, ItemStack icon) {
             items[Objects.checkIndex(slot, items.length)] = icon.copy();
             handlers.remove(slot);
+            shiftHandlers.remove(slot);
         }
 
         @Override
