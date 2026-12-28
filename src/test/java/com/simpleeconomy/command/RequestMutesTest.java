@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 
@@ -34,6 +35,9 @@ class RequestMutesTest {
     private static final String KIND = "games.invite";
     private static final String OTHER_KIND = "other.request";
     private static final String ROW = "request_mute:" + ALEX + ":" + KIND;
+    private static final String COINFLIP = NoticePreferences.COINFLIP_INVITE;
+    private static final String COINFLIP_ROW = "request_mute:" + ALEX + ":" + COINFLIP;
+    private static final Set<String> BOTH = NoticePreferences.GAME_INVITES;
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-15T10:00:00Z"), ZoneOffset.UTC);
 
     @TempDir
@@ -50,11 +54,16 @@ class RequestMutesTest {
     private static final class FakeHost implements RequestMutes.Host {
         private final Map<String, Boolean> chosen = new HashMap<>();
         private final List<String> told = new ArrayList<>();
+        private final Map<String, BetterUi> perKind = new HashMap<>();
         private BetterUi betterUi = BetterUi.MISSING;
+
+        private BetterUi betterUi(String kind) {
+            return perKind.getOrDefault(kind, betterUi);
+        }
 
         @Override
         public boolean wants(UUID player, String kind, boolean fallback) {
-            return switch (betterUi) {
+            return switch (betterUi(kind)) {
                 case MISSING, OLD -> fallback;
                 case NEW -> chosen.getOrDefault(player + kind, fallback);
                 case FULL -> false;
@@ -63,7 +72,7 @@ class RequestMutesTest {
 
         @Override
         public void choose(UUID player, String kind, boolean on) {
-            if (betterUi == BetterUi.NEW) {
+            if (betterUi(kind) == BetterUi.NEW) {
                 chosen.put(player + kind, on);
             }
         }
@@ -290,5 +299,84 @@ class RequestMutesTest {
         assertFalse(mutes.wants(ALEX, KIND));
         assertEquals(List.of(RequestMutes.NOT_CHANGED), host.told);
         assertEquals(List.of(), rows());
+    }
+
+    @Test
+    void theGameSwitchTurnsBothInvitesOffAndSurvivesARestart() throws StorageException {
+        assertTrue(mutes.wantsAll(ALEX, BOTH));
+
+        mutes.set(ALEX, BOTH, false);
+        restart();
+
+        assertFalse(mutes.wants(ALEX, COINFLIP));
+        assertFalse(mutes.wants(ALEX, KIND));
+        assertFalse(mutes.wantsAll(ALEX, BOTH));
+        assertTrue(mutes.wantsAll(SAM, BOTH));
+        assertEquals(List.of(COINFLIP_ROW, ROW), rows());
+        assertEquals(List.of(RequestMutes.TURNED_OFF), host.told);
+
+        mutes.set(ALEX, BOTH, true);
+        settle();
+        assertTrue(mutes.wantsAll(ALEX, BOTH));
+        assertEquals(List.of(), rows());
+    }
+
+    @Test
+    void theGameSwitchIsOnlyOnWhenBothInvitesAre() throws StorageException {
+        mutes.set(ALEX, COINFLIP, false);
+        assertFalse(mutes.wantsAll(ALEX, BOTH));
+
+        mutes.set(ALEX, BOTH, true);
+
+        assertTrue(mutes.wantsAll(ALEX, BOTH));
+        settle();
+        assertEquals(List.of(), rows());
+    }
+
+    @Test
+    void aBetterUiThatOnlyKnowsCoinflipLeavesTheOtherKindHere() throws StorageException {
+        host.perKind.put(COINFLIP, BetterUi.NEW);
+
+        mutes.set(ALEX, BOTH, false);
+        settle();
+
+        assertFalse(mutes.wants(ALEX, COINFLIP));
+        assertFalse(mutes.wants(ALEX, KIND));
+        assertEquals(List.of(ROW), rows());
+        assertEquals(List.of(RequestMutes.TURNED_OFF), host.told);
+    }
+
+    @Test
+    void theGameSwitchStaysOffWhenOneInviteCannotBeTurnedOn() throws StorageException {
+        mutes.set(ALEX, BOTH, false);
+        settle();
+        host.told.clear();
+        host.perKind.put(COINFLIP, BetterUi.FULL);
+
+        mutes.set(ALEX, BOTH, true);
+        settle();
+
+        assertFalse(mutes.wants(ALEX, COINFLIP));
+        assertTrue(mutes.wants(ALEX, KIND));
+        assertFalse(mutes.wantsAll(ALEX, BOTH));
+        assertEquals(List.of(RequestMutes.NOT_CHANGED), host.told);
+    }
+
+    @Test
+    void theGameSwitchShowsWhatIsSetWhenOneInviteCannotBeSaved() throws StorageException {
+        mutes.set(ALEX, BOTH, false);
+        settle();
+        execute("CREATE TRIGGER refuse_one BEFORE DELETE ON meta WHEN OLD.key = '" + COINFLIP_ROW
+                + "' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        host.told.clear();
+
+        mutes.set(ALEX, BOTH, true);
+        assertTrue(mutes.wantsAll(ALEX, BOTH));
+        settle();
+
+        assertTrue(mutes.wants(ALEX, KIND));
+        assertFalse(mutes.wantsAll(ALEX, BOTH));
+        assertEquals(List.of(COINFLIP_ROW), rows());
+        assertEquals(List.of(RequestMutes.TURNED_ON, RequestMutes.NOT_SAVED), host.told);
     }
 }

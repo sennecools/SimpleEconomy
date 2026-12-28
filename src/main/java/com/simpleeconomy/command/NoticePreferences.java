@@ -9,6 +9,7 @@ import java.lang.invoke.MethodType;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** The optional notices, which players switch off in Better-UI; without it all are on. Main thread only. */
 public final class NoticePreferences {
@@ -18,8 +19,10 @@ public final class NoticePreferences {
     static final String INBOX = "inbox.items";
     static final String DAILY_REWARD = "daily_reward.reminder";
     static final String COINFLIP_INVITE = "coinflip.invite";
+    public static final String GAMES_INVITE = "games.invite";
 
     private static final List<String> KINDS = List.of(SALES, ORDERS, INBOX, DAILY_REWARD, COINFLIP_INVITE);
+    static final Set<String> GAME_INVITES = Set.of(COINFLIP_INVITE, GAMES_INVITE);
     // Null when Better-UI is missing or older than its notice settings.
     private static final MethodHandle WANTS =
             find("wants", boolean.class, ServerPlayer.class, String.class, boolean.class);
@@ -34,9 +37,21 @@ public final class NoticePreferences {
     public static Map<String, Boolean> notices(ServerPlayer player) {
         Map<String, Boolean> notices = new HashMap<>();
         KINDS.forEach(kind -> notices.put(kind, wants(player, kind)));
-        EconomyRuntime.current().map(EconomyRuntime::requests).ifPresent(requests -> requests.noticeKinds()
-                .forEach(kind -> notices.put(kind, requests.mutes().wants(player.getUUID(), kind))));
+        EconomyRuntime.current().map(EconomyRuntime::requests).ifPresent(requests -> {
+            notices.put(COINFLIP_INVITE, requests.mutes().wants(player.getUUID(), COINFLIP_INVITE));
+            requests.noticeKinds().forEach(kind -> notices.put(kind, requests.mutes().wants(player.getUUID(), kind)));
+        });
         return Map.copyOf(notices);
+    }
+
+    /** True only when the player gets both Coinflip and other game invites. */
+    public static boolean wantsGameInvites(EconomyRuntime runtime, ServerPlayer player) {
+        return runtime.requests().mutes().wantsAll(player.getUUID(), GAME_INVITES);
+    }
+
+    /** Switches both kinds and tells the player; read {@link #wantsGameInvites} again for what is really set. */
+    public static void setGameInvites(EconomyRuntime runtime, ServerPlayer player, boolean on) {
+        runtime.requests().mutes().set(player.getUUID(), GAME_INVITES, on);
     }
 
     static boolean wants(ServerPlayer player, String kind) {

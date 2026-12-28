@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** The chat requests that players switched off, kept here for as long as Better-UI does not keep the choice. Main thread only. */
 final class RequestMutes {
@@ -62,15 +63,25 @@ final class RequestMutes {
         set(player.getUUID(), kind, on);
     }
 
+    boolean wantsAll(UUID player, Set<String> kinds) {
+        return kinds.stream().allMatch(kind -> wants(player, kind));
+    }
+
     void set(UUID player, String kind, boolean on) {
-        host.choose(player, kind, on);
-        if (host.wants(player, kind, on) != on) {
+        set(player, Set.of(kind), on);
+    }
+
+    /** Switches every kind that can be switched and tells the player once. */
+    void set(UUID player, Set<String> kinds, boolean on) {
+        kinds.forEach(kind -> host.choose(player, kind, on));
+        Set<String> accepted = kinds.stream().filter(kind -> host.wants(player, kind, on) == on)
+                .collect(Collectors.toUnmodifiableSet());
+        if (accepted.size() == kinds.size()) {
+            host.tell(player, true, on ? TURNED_ON : TURNED_OFF);
+        } else {
             host.tell(player, false, NOT_CHANGED);
-            return;
         }
-        host.tell(player, true, on ? TURNED_ON : TURNED_OFF);
-        boolean keptByBetterUi = host.wants(player, kind, !on) == on;
-        save(player, kind, !on && !keptByBetterUi);
+        accepted.forEach(kind -> save(player, kind, !on && host.wants(player, kind, true)));
     }
 
     private void save(UUID player, String kind, boolean mute) {

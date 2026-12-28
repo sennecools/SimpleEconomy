@@ -65,9 +65,20 @@ public final class LedgerVerifier {
         long escrow = single(c, "SELECT COALESCE((SELECT balance FROM accounts WHERE account_id = '"
                 + SystemAccounts.ESCROW + "'), 0)");
         long held = single(c, "SELECT (SELECT COALESCE(SUM(stake), 0) FROM coinflip_challenges WHERE state = 'OPEN') "
-                + "+ (SELECT COALESCE(SUM(escrow_remaining), 0) FROM buy_orders WHERE state = 'OPEN')");
+                + "+ (SELECT COALESCE(SUM(escrow_remaining), 0) FROM buy_orders WHERE state = 'OPEN') "
+                + "+ (SELECT COALESCE(SUM(stake), 0) FROM game_seats WHERE state = 'HELD')");
         if (escrow != held) {
-            problems.add("escrow balance " + escrow + " differs from open coinflip stakes and buy order escrow " + held);
+            problems.add("escrow balance " + escrow + " differs from open coinflip stakes, buy order escrow and held game stakes "
+                    + held);
+        }
+        try (PreparedStatement statement = c.prepareStatement(
+                "SELECT s.round_id, COUNT(*), SUM(s.stake) FROM game_seats s JOIN game_rounds r ON r.round_id = s.round_id "
+                        + "WHERE s.state = 'HELD' AND r.state IN ('SETTLED','REFUNDED') GROUP BY s.round_id");
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                problems.add("finished game round " + rows.getString(1) + " still has " + rows.getLong(2)
+                        + " held seats with stakes " + rows.getLong(3));
+            }
         }
     }
 

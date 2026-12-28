@@ -208,10 +208,47 @@ public final class Migrations {
             ) STRICT, WITHOUT ROWID;
             """;
 
+    private static final String V4_GAME_ROUNDS = """
+            CREATE TABLE game_rounds (
+              round_id TEXT PRIMARY KEY CHECK (length(round_id) = 36),
+              game TEXT NOT NULL CHECK (game IN ('PIG_RACE','CONNECT_FOUR')),
+              state TEXT NOT NULL CHECK (state IN ('OPEN','RUNNING','SETTLED','REFUNDED')),
+              fee_bps INTEGER NOT NULL CHECK (fee_bps BETWEEN 0 AND 10000),
+              fee INTEGER NOT NULL DEFAULT 0 CHECK (fee >= 0),
+              result INTEGER,
+              end_reason TEXT,
+              created_at INTEGER NOT NULL,
+              resolved_at INTEGER,
+              CHECK ((state IN ('OPEN','RUNNING')) = (resolved_at IS NULL)),
+              CHECK (state <> 'SETTLED' OR result IS NOT NULL)
+            ) STRICT;
+            CREATE INDEX game_rounds_state ON game_rounds(state);
+            CREATE UNIQUE INDEX game_one_race ON game_rounds(game)
+              WHERE game = 'PIG_RACE' AND state IN ('OPEN','RUNNING');
+
+            CREATE TABLE game_seats (
+              round_id TEXT NOT NULL REFERENCES game_rounds(round_id),
+              account_id TEXT NOT NULL REFERENCES accounts(account_id),
+              seat_no INTEGER NOT NULL CHECK (seat_no >= 1),
+              choice INTEGER NOT NULL,
+              stake INTEGER NOT NULL CHECK (stake > 0),
+              state TEXT NOT NULL CHECK (state IN ('HELD','PAID','LOST','REFUNDED')),
+              payout INTEGER NOT NULL DEFAULT 0 CHECK (payout >= 0),
+              moves INTEGER NOT NULL CHECK (moves >= 1),
+              reason TEXT,
+              told INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0,1)),
+              PRIMARY KEY (round_id, account_id),
+              UNIQUE (round_id, seat_no),
+              CHECK ((state = 'HELD') = (reason IS NULL))
+            ) STRICT;
+            CREATE INDEX game_seats_held ON game_seats(state, account_id);
+            """;
+
     public static final List<Migration> ALL = checked(List.of(
             new Migration(1, "initial", V1_INITIAL),
             new Migration(2, "daily grace days", V2_DAILY_GRACE),
-            new Migration(3, "listing bundles and sale notices", V3_LISTING_BUNDLES)));
+            new Migration(3, "listing bundles and sale notices", V3_LISTING_BUNDLES),
+            new Migration(4, "game rounds and seats", V4_GAME_ROUNDS)));
 
     private Migrations() {
     }

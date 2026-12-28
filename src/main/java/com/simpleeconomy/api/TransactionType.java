@@ -22,5 +22,8 @@ public enum TransactionType {
     SHOP_SLOT_PURCHASE,
     SHOP_FEATURE_PURCHASE,
     LEGACY_IMPORT,
-    TRADE
+    TRADE,
+    GAME_ESCROW,
+    GAME_PAYOUT,
+    GAME_REFUND
 }

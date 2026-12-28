@@ -36,7 +36,8 @@ import java.util.function.Supplier;
 public final class Ledger {
 
     private static final Set<TransactionType> CAP_EXEMPT = EnumSet.of(TransactionType.COINFLIP_PAYOUT,
-            TransactionType.COINFLIP_REFUND, TransactionType.BUY_ORDER_REFUND);
+            TransactionType.COINFLIP_REFUND, TransactionType.BUY_ORDER_REFUND, TransactionType.GAME_PAYOUT,
+            TransactionType.GAME_REFUND);
 
     private final Supplier<EconomyConfig> config;
     private final EconomyCache cache;

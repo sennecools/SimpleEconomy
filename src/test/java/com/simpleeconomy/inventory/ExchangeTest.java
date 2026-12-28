@@ -439,14 +439,14 @@ class ExchangeTest {
             assertEquals(traded ? 1 : 0, number("SELECT COUNT(*) FROM ledger_tx WHERE type = 'TRADE'"));
         }
 
-        /** The 2.3.0 jar reads these columns with valueOf and refuses a newer schema. */
+        /** An older jar reads these columns with valueOf. The exchange itself needs no schema of its own; version 4 is for the games. */
         void assertOldJarCanRead() throws StorageException {
             assertTrue(Set.of("TO_PLAYER", "FROM_PLAYER").containsAll(rows("SELECT DISTINCT direction FROM handoff_journal")));
             assertTrue(Set.of("PREPARED", "COMMITTED", "ABORTED", "RETURNED_TO_INBOX").containsAll(rows("SELECT DISTINCT state FROM handoff_journal")));
             assertTrue(Set.of("MARKET_PURCHASE", "BUY_ORDER_FILL", "LISTING_REMOVED", "LISTING_WITHDRAW", "HANDOFF_RETURN", "LEGACY_IMPORT", "ADMIN")
                     .containsAll(rows("SELECT DISTINCT source FROM inbox_items")));
             assertTrue(Set.of("AVAILABLE", "RESERVED", "CLAIMED").containsAll(rows("SELECT DISTINCT state FROM inbox_items")));
-            assertEquals(3, number("SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(4, number("SELECT MAX(version) FROM schema_migrations"));
         }
 
         void recoverEverything() throws Exception {

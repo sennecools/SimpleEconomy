@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.simpleeconomy.economy.LedgerVerifier;
+import com.simpleeconomy.economy.SystemAccounts;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,11 +35,15 @@ class MigrationsTest {
     private static final Set<String> TABLES = Set.of("schema_migrations", "meta", "accounts", "ledger_tx",
             "ledger_entry", "account_week_min", "interest_runs", "daily_rewards", "coinflip_challenges", "shops",
             "listings", "favorite_shops", "buy_orders", "handoff_journal", "inbox_items", "legacy_imports",
-            "legacy_history", "sale_notices");
-    private static final Migration V4 = new Migration(4, "extra", "CREATE TABLE extra (x INTEGER NOT NULL) STRICT;");
+            "legacy_history", "sale_notices", "game_rounds", "game_seats");
+    private static final Migration EXTRA = new Migration(5, "extra", "CREATE TABLE extra (x INTEGER NOT NULL) STRICT;");
     private static final String SELLER = "00000000-0000-0000-0000-00000000000a";
     private static final String BUYER = "00000000-0000-0000-0000-00000000000b";
     private static final String MINT = "00000000-0000-0000-0000-00000000000c";
+    private static final String ROUND = "00000000-0000-0000-0000-0000000000a1";
+    private static final String OTHER_ROUND = "00000000-0000-0000-0000-0000000000a2";
+    private static final String THIRD_ROUND = "00000000-0000-0000-0000-0000000000a3";
+    private static final String FOURTH_ROUND = "00000000-0000-0000-0000-0000000000a4";
     private static final String SEED = """
             INSERT INTO accounts(account_id, kind, name, balance, starting_granted, created_at, updated_at) VALUES
               ('%1$s', 'PLAYER', 'Seller', 950, 1, 1, 2), ('%2$s', 'PLAYER', NULL, 50, 0, 3, 4),
@@ -94,7 +100,7 @@ class MigrationsTest {
     void allIsContiguousAndStartsWithInitial() {
         assertEquals(1, Migrations.ALL.get(0).version());
         assertEquals("initial", Migrations.ALL.get(0).name());
-        assertThrows(IllegalArgumentException.class, () -> Migrations.checked(List.of(V4)));
+        assertThrows(IllegalArgumentException.class, () -> Migrations.checked(List.of(EXTRA)));
         assertThrows(IllegalArgumentException.class, () -> new Migration(0, "zero", "SELECT 1"));
     }
 
@@ -117,7 +123,7 @@ class MigrationsTest {
             assertEquals(new TreeSet<>(TABLES), all);
             assertEquals(all, strict);
             assertEquals(4, count(c, "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'ledger_%'"));
-            assertEquals("3|listing bundles and sale notices|" + CLOCK.millis(),
+            assertEquals("4|game rounds and seats|" + CLOCK.millis(),
                     string(c, "SELECT version || '|' || name || '|' || applied_at FROM schema_migrations "
                             + "ORDER BY version DESC LIMIT 1"));
             assertEquals(1, count(c, "SELECT COUNT(*) FROM pragma_table_info('daily_rewards') WHERE name = 'grace_days'"));
@@ -137,28 +143,28 @@ class MigrationsTest {
             Files.writeString(dir.resolve("economy.sqlite.v1-2026010100000" + i + ".bak"), "old");
         }
         Files.writeString(dir.resolve("other.sqlite.v1-20250101000000.bak"), "unrelated");
-        List<Migration> withV4 = new ArrayList<>(Migrations.ALL);
-        withV4.add(V4);
-        openAndClose(withV4, 3);
-        Path fresh = dir.resolve("economy.sqlite.v3-20261215100000.bak");
+        List<Migration> withExtra = new ArrayList<>(Migrations.ALL);
+        withExtra.add(EXTRA);
+        openAndClose(withExtra, 3);
+        Path fresh = dir.resolve("economy.sqlite.v4-20261215100000.bak");
         assertEquals(List.of(dir.resolve("economy.sqlite.v1-20260101000003.bak"),
                 dir.resolve("economy.sqlite.v1-20260101000004.bak"), fresh,
                 dir.resolve("other.sqlite.v1-20250101000000.bak")), backups());
         try (Connection backup = raw(fresh)) {
-            assertEquals(3, count(backup, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(4, count(backup, "SELECT MAX(version) FROM schema_migrations"));
             assertEquals(0, count(backup, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'extra'"));
         }
         try (Connection c = raw(file())) {
-            assertEquals(4, count(c, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(5, count(c, "SELECT MAX(version) FROM schema_migrations"));
             assertEquals(1, count(c, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'extra'"));
         }
     }
 
     @Test
     void newerDatabaseIsRefused() throws Exception {
-        List<Migration> withV4 = new ArrayList<>(Migrations.ALL);
-        withV4.add(V4);
-        openAndClose(withV4, 5);
+        List<Migration> withExtra = new ArrayList<>(Migrations.ALL);
+        withExtra.add(EXTRA);
+        openAndClose(withExtra, 5);
         StorageException error = assertThrows(StorageException.class,
                 () -> DbExecutor.open(file(), settings(), Runnable::run, CLOCK));
         assertTrue(error.getMessage().contains("newer"), error.getMessage());
@@ -168,7 +174,7 @@ class MigrationsTest {
     void renamedAppliedMigrationIsRefused() throws Exception {
         openAndClose(Migrations.ALL, 5);
         List<Migration> renamed = List.of(new Migration(1, "initial", Migrations.ALL.get(0).sql()),
-                new Migration(2, "renamed", Migrations.ALL.get(1).sql()), Migrations.ALL.get(2));
+                new Migration(2, "renamed", Migrations.ALL.get(1).sql()), Migrations.ALL.get(2), Migrations.ALL.get(3));
         assertThrows(StorageException.class, () -> DbExecutor.open(file(), settings(), Runnable::run, CLOCK, renamed));
     }
 
@@ -185,13 +191,13 @@ class MigrationsTest {
     @Test
     void failedMigrationRollsBackCompletely() throws Exception {
         openAndClose(Migrations.ALL, 5);
-        Migration broken = new Migration(4, "broken", "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO nowhere VALUES (1);");
+        Migration broken = new Migration(5, "broken", "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO nowhere VALUES (1);");
         List<Migration> withBroken = new ArrayList<>(Migrations.ALL);
         withBroken.add(broken);
         assertThrows(StorageException.class,
                 () -> DbExecutor.open(file(), settings(), Runnable::run, CLOCK, withBroken));
         try (Connection c = raw(file())) {
-            assertEquals(3, count(c, "SELECT MAX(version) FROM schema_migrations"));
+            assertEquals(4, count(c, "SELECT MAX(version) FROM schema_migrations"));
             assertEquals(0, count(c, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'half'"));
         }
         openAndClose(Migrations.ALL, 5);
@@ -202,6 +208,8 @@ class MigrationsTest {
         assertUpgradeKeepsRows(1, "");
         try (Connection c = raw(file())) {
             assertEquals(0, count(c, "SELECT grace_days FROM daily_rewards"));
+            assertEquals(4, count(c, "SELECT COUNT(*) FROM listings WHERE bundle_size = 1"));
+            assertEquals(0, count(c, "SELECT COUNT(*) FROM sale_notices"));
         }
     }
 
@@ -210,7 +218,111 @@ class MigrationsTest {
         assertUpgradeKeepsRows(2, "UPDATE daily_rewards SET grace_days = 2;");
         try (Connection c = raw(file())) {
             assertEquals(2, count(c, "SELECT grace_days FROM daily_rewards"));
+            assertEquals(4, count(c, "SELECT COUNT(*) FROM listings WHERE bundle_size = 1"));
+            assertEquals(0, count(c, "SELECT COUNT(*) FROM sale_notices"));
         }
+    }
+
+    @Test
+    void upgradeFromV3KeepsEveryRowAndAddsEmptyGameTables() throws Exception {
+        assertUpgradeKeepsRows(3, "UPDATE listings SET bundle_size = 16 WHERE listing_id = 'stocked';" + notice(1, 16, 119));
+        try (Connection c = raw(file())) {
+            assertEquals(16, count(c, "SELECT bundle_size FROM listings WHERE listing_id = 'stocked'"));
+            assertEquals(1, count(c, "SELECT COUNT(*) FROM sale_notices"));
+        }
+    }
+
+    @Test
+    void droppingGameTablesReturnsToV3WithEveryOtherRow() throws Exception {
+        openAndClose(Migrations.ALL, 5);
+        List<Migration> v3 = Migrations.ALL.subList(0, 3);
+        Map<String, String> queries;
+        Map<String, List<String>> before;
+        try (Connection c = raw(file())) {
+            exec(c, SEED);
+            exec(c, round(ROUND, "PIG_RACE", "REFUNDED", "NULL", "9"));
+            exec(c, seat(ROUND, SELLER, 1, 100, "REFUNDED", "'RESTART'"));
+            queries = tableQueries(c);
+            queries.keySet().removeAll(Set.of("game_rounds", "game_seats"));
+            before = rows(c, queries);
+        }
+        assertThrows(StorageException.class, () -> openAndClose(v3, 5));
+        try (Connection c = raw(file())) {
+            exec(c, "PRAGMA foreign_keys = ON");
+            exec(c, "BEGIN IMMEDIATE; DROP TABLE game_seats; DROP TABLE game_rounds; "
+                    + "DELETE FROM schema_migrations WHERE version = 4; COMMIT;");
+        }
+        openAndClose(v3, 5);
+        try (Connection c = raw(file())) {
+            assertEquals(before, rows(c, queries));
+            assertEquals("ok", string(c, "PRAGMA integrity_check"));
+        }
+        openAndClose(Migrations.ALL, 5);
+    }
+
+    @Test
+    void gameTablesRejectInconsistentRows() throws Exception {
+        openAndClose(Migrations.ALL, 5);
+        try (Connection c = raw(file())) {
+            exec(c, "PRAGMA foreign_keys = ON");
+            exec(c, SEED);
+            assertThrows(SQLException.class, () -> exec(c, round(ROUND, "PIG_RACE", "OPEN", "NULL", "9")));
+            assertThrows(SQLException.class, () -> exec(c, round(ROUND, "PIG_RACE", "REFUNDED", "NULL", "NULL")));
+            assertThrows(SQLException.class, () -> exec(c, round(ROUND, "PIG_RACE", "SETTLED", "NULL", "9")));
+            exec(c, round(ROUND, "PIG_RACE", "OPEN", "NULL", "NULL"));
+            assertThrows(SQLException.class, () -> exec(c, round(OTHER_ROUND, "PIG_RACE", "RUNNING", "NULL", "NULL")));
+            exec(c, round(OTHER_ROUND, "CONNECT_FOUR", "RUNNING", "NULL", "NULL"));
+            exec(c, round(THIRD_ROUND, "CONNECT_FOUR", "RUNNING", "NULL", "NULL"));
+
+            assertThrows(SQLException.class, () -> exec(c, seat(ROUND, SELLER, 1, 0, "HELD", "NULL")));
+            assertThrows(SQLException.class, () -> exec(c, seat(ROUND, SELLER, 1, 100, "HELD", "'LEFT'")));
+            assertThrows(SQLException.class, () -> exec(c, seat(ROUND, SELLER, 1, 100, "PAID", "NULL")));
+            assertThrows(SQLException.class, () -> exec(c, seat(ROUND, THIRD_ROUND, 1, 100, "HELD", "NULL")));
+            exec(c, seat(ROUND, SELLER, 1, 100, "HELD", "NULL"));
+            assertThrows(SQLException.class, () -> exec(c, seat(ROUND, SELLER, 2, 100, "HELD", "NULL")));
+            assertThrows(SQLException.class, () -> exec(c, seat(ROUND, BUYER, 1, 100, "HELD", "NULL")));
+
+            exec(c, "UPDATE game_rounds SET state = 'SETTLED', result = 1, resolved_at = 9 WHERE round_id = '" + ROUND + "'");
+            exec(c, round(FOURTH_ROUND, "PIG_RACE", "OPEN", "NULL", "NULL"));
+        }
+    }
+
+    @Test
+    void verifierCountsHeldSeatsAsEscrowAndReportsThemInFinishedRounds() throws Exception {
+        openAndClose(Migrations.ALL, 5);
+        try (Connection c = raw(file())) {
+            exec(c, """
+                    INSERT INTO accounts(account_id, kind, name, balance, starting_granted, created_at, updated_at) VALUES
+                      ('%1$s', 'PLAYER', 'Seller', 400, 1, 1, 1), ('%2$s', 'SYSTEM', 'mint', -500, 0, 1, 1),
+                      ('%3$s', 'SYSTEM', 'escrow', 100, 0, 1, 1);
+                    INSERT INTO ledger_tx(tx_seq, tx_id, type, idempotency_key, request_hash, reason, actor_id, created_at)
+                      VALUES (1, 'tx-1', 'ADMIN_ADD', 'key-1', 'hash-1', 'seed', NULL, 1),
+                        (2, 'tx-2', 'GAME_ESCROW', 'key-2', 'hash-2', 'stake', NULL, 1);
+                    INSERT INTO ledger_entry(tx_seq, account_id, delta, balance_after) VALUES
+                      (1, '%1$s', 500, 500), (1, '%2$s', -500, -500), (2, '%1$s', -100, 400), (2, '%3$s', 100, 100);
+                    """.formatted(SELLER, SystemAccounts.MINT, SystemAccounts.ESCROW));
+            List<String> missingSeat = LedgerVerifier.verify(c);
+            assertEquals(1, missingSeat.size());
+            assertTrue(missingSeat.get(0).startsWith("escrow balance 100 differs"), missingSeat.get(0));
+
+            exec(c, round(ROUND, "PIG_RACE", "OPEN", "NULL", "NULL"));
+            exec(c, seat(ROUND, SELLER, 1, 100, "HELD", "NULL"));
+            assertEquals(List.of(), LedgerVerifier.verify(c));
+
+            exec(c, "UPDATE game_rounds SET state = 'REFUNDED', resolved_at = 9");
+            assertEquals(List.of("finished game round " + ROUND + " still has 1 held seats with stakes 100"),
+                    LedgerVerifier.verify(c));
+        }
+    }
+
+    private static String round(String id, String game, String state, String result, String resolvedAt) {
+        return "INSERT INTO game_rounds(round_id, game, state, fee_bps, result, created_at, resolved_at) VALUES ('" + id
+                + "', '" + game + "', '" + state + "', 0, " + result + ", 8, " + resolvedAt + ")";
+    }
+
+    private static String seat(String round, String account, int seatNo, long stake, String state, String reason) {
+        return "INSERT INTO game_seats(round_id, account_id, seat_no, choice, stake, state, moves, reason) VALUES ('" + round
+                + "', '" + account + "', " + seatNo + ", 1, " + stake + ", '" + state + "', 1, " + reason + ")";
     }
 
     private void assertUpgradeKeepsRows(int from, String extraSeed) throws Exception {
@@ -231,8 +343,7 @@ class MigrationsTest {
         try (Connection c = raw(file())) {
             assertEquals(before, rows(c, queries));
             assertEquals(Migrations.ALL.size(), count(c, "SELECT MAX(version) FROM schema_migrations"));
-            assertEquals(4, count(c, "SELECT COUNT(*) FROM listings WHERE bundle_size = 1"));
-            assertEquals(0, count(c, "SELECT COUNT(*) FROM sale_notices"));
+            assertEquals(0, count(c, "SELECT (SELECT COUNT(*) FROM game_rounds) + (SELECT COUNT(*) FROM game_seats)"));
             assertEquals(0, count(c, "SELECT COUNT(*) FROM pragma_foreign_key_check"));
             assertEquals("ok", string(c, "PRAGMA integrity_check"));
         }
