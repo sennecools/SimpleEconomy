@@ -83,6 +83,13 @@ public final class ServerEvents {
             playerJoined(player);
         }
     }
+
+    @SubscribeEvent
+    public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            playerLeft(player);
+        }
+    }
     //?} else {
     /*public static void register() {
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> registerCommands(dispatcher));
@@ -93,6 +100,7 @@ public final class ServerEvents {
         ServerTickEvents.START_SERVER_TICK.register(server -> tickStart());
         ServerTickEvents.END_SERVER_TICK.register(ServerEvents::tickEnd);
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> playerJoined(handler.getPlayer()));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> playerLeft(handler.getPlayer()));
     }
     *///?}
 
@@ -151,10 +159,21 @@ public final class ServerEvents {
 
     private static void playerJoined(ServerPlayer player) {
         EconomyRuntime.current().ifPresent(runtime -> {
+            runtime.daily().connected(player.getUUID());
             load(runtime, player);
             runtime.dailyReminders().schedule(player.getUUID(), runtime.server().getTickCount());
             runtime.saleNotices().joined(player.getUUID());
         });
+    }
+
+    private static void playerLeft(ServerPlayer player) {
+        // Fabric may report this from a network thread, so a quick rejoin can already have taken the place.
+        EconomyRuntime.current().ifPresent(runtime -> runtime.mainThread().execute(() -> {
+            ServerPlayer online = runtime.server().getPlayerList().getPlayer(player.getUUID());
+            if (online == null || online == player) {
+                runtime.daily().disconnected(player.getUUID());
+            }
+        }));
     }
 
     private static void load(EconomyRuntime runtime, ServerPlayer player) {

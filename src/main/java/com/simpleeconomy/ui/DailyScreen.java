@@ -1,6 +1,7 @@
 package com.simpleeconomy.ui;
 
 import com.simpleeconomy.api.TransactionResult;
+import com.simpleeconomy.command.DailyRewardBridge;
 import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.config.DailySettings;
 import com.simpleeconomy.rewards.DailyClaim;
@@ -16,14 +17,22 @@ import net.minecraft.world.item.Items;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.LongFunction;
 
 public final class DailyScreen implements MenuView {
     private static final Logger LOGGER = LoggerFactory.getLogger(DailyScreen.class);
     private static final int DAYS_PER_ROW = 7;
+    private static final DateTimeFormatter RESET_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm '(UTC'xxx')'", Locale.ROOT);
 
     // Captured per view so the row count stays stable across a config reload.
     private final DailySettings settings;
@@ -31,7 +40,7 @@ public final class DailyScreen implements MenuView {
     private boolean loadFailed;
     private boolean claiming;
 
-    private DailyScreen(DailySettings settings) {
+    DailyScreen(DailySettings settings) {
         this.settings = settings;
     }
 
@@ -83,28 +92,31 @@ public final class DailyScreen implements MenuView {
                     HubSupport.text(claiming ? "Claiming..." : "Loading...", ChatFormatting.GRAY), List.of()));
             return;
         }
-        drawCalendar(canvas, runtime.get());
+        EconomyRuntime current = runtime.get();
+        drawCalendar(canvas, status, current.economy()::format,
+                DailyRewardBridge.payoutMayBeBlocked(current, canvas.viewer().getUUID(), status, settings).orElse(false));
     }
 
-    private void drawCalendar(MenuCanvas canvas, EconomyRuntime runtime) {
-        boolean claimedToday = status.lastClaimDay().map(day -> !day.isBefore(status.today())).orElse(false);
+    void drawCalendar(MenuCanvas canvas, DailyStatus status, LongFunction<String> money, boolean payoutMayBeBlocked) {
+        boolean claimedToday = claimedToday(status);
         // The streak day claimed today, or the one the next claim would produce.
         int focus = DailyRewardService.nextStreak(status, settings);
         int cycleLength = settings.cycleRewards().size();
         int firstDay = (Math.max(focus, 1) - 1) / cycleLength * cycleLength + 1;
 
-        canvas.set(8, Icons.button(Items.BOOK, HubSupport.text("Your streak", ChatFormatting.YELLOW), List.of(
-                HubSupport.text("Current: " + (claimedToday ? focus : focus - 1), ChatFormatting.GRAY),
-                HubSupport.text("Best: " + status.bestStreak(), ChatFormatting.GRAY),
-                HubSupport.text("Grace days: " + status.graceDays(), ChatFormatting.GRAY),
-                HubSupport.text("Time zone: " + settings.zone().getId(), ChatFormatting.DARK_GRAY))));
+        canvas.set(8, Icons.button(Items.BOOK, HubSupport.text("Your streak", ChatFormatting.YELLOW),
+                streakLore(status, settings)));
 
-        List<Component> claimLore = rewardLore(runtime, focus);
+        List<Component> claimLore = rewardLore(money, focus);
         if (claimedToday) {
-            claimLore.add(HubSupport.text("Come back tomorrow", ChatFormatting.GRAY));
+            claimLore.add(HubSupport.text(claimedAhead(status) ? nextOpening(status, settings.zone())
+                    : "Come back tomorrow", ChatFormatting.GRAY));
             canvas.set(4, Icons.button(Items.LIME_DYE,
-                    HubSupport.text("Claimed today", ChatFormatting.GREEN), claimLore));
+                    HubSupport.text(claimedAhead(status) ? "Already claimed" : "Claimed today", ChatFormatting.GREEN), claimLore));
         } else {
+            if (payoutMayBeBlocked) {
+                claimLore.addAll(limitWarning());
+            }
             claimLore.add(HubSupport.text("Click to claim", ChatFormatting.GREEN));
             canvas.set(4, glint(Icons.button(Items.GOLD_BLOCK,
                     HubSupport.text("Claim day " + focus, ChatFormatting.GOLD), claimLore)),
@@ -132,9 +144,12 @@ public final class DailyScreen implements MenuView {
             } else {
                 item = milestone ? Items.DIAMOND : day == focus + 1 && claimedToday ? Items.CLOCK : Items.PAPER;
                 color = milestone ? ChatFormatting.AQUA : ChatFormatting.GRAY;
-                state = day == focus + 1 && claimedToday ? "Tomorrow" : "Upcoming";
+                state = day == focus + 1 && claimedToday && !claimedAhead(status) ? "Tomorrow" : "Upcoming";
             }
-            List<Component> lore = rewardLore(runtime, day);
+            List<Component> lore = rewardLore(money, day);
+            if (claimable && payoutMayBeBlocked) {
+                lore.addAll(limitWarning());
+            }
             lore.add(HubSupport.text(state, color));
             ItemStack icon = Icons.button(item, HubSupport.text("Day " + day, color), lore);
             icon.setCount(i + 1);
@@ -146,13 +161,63 @@ public final class DailyScreen implements MenuView {
         }
     }
 
-    private List<Component> rewardLore(EconomyRuntime runtime, int day) {
+    static List<Component> streakLore(DailyStatus status, DailySettings settings) {
+        int next = DailyRewardService.nextStreak(status, settings);
+        return List.of(
+                HubSupport.text("Current: " + (claimedToday(status) ? next : next - 1), ChatFormatting.GRAY),
+                HubSupport.text("Best: " + status.bestStreak(), ChatFormatting.GRAY),
+                HubSupport.text("Grace days: " + status.graceDays(), ChatFormatting.GRAY),
+                HubSupport.text("Time zone: " + settings.zone().getId(), ChatFormatting.DARK_GRAY),
+                HubSupport.text(nextOpening(status, settings.zone()), ChatFormatting.GRAY),
+                HubSupport.text(missRule(status, settings), ChatFormatting.GRAY));
+    }
+
+    private static String nextOpening(DailyStatus status, ZoneId zone) {
+        return (claimedAhead(status) ? "Next claim: " : "Next reset: ") + RESET_TIME.format(nextReset(status, zone));
+    }
+
+    static ZonedDateTime nextReset(DailyStatus status, ZoneId zone) {
+        // A last claim after today (clock or zone moved back) blocks claiming until the day after it.
+        LocalDate day = claimedAhead(status) ? status.lastClaimDay().orElseThrow() : status.today();
+        return day.plusDays(1).atStartOfDay(zone);
+    }
+
+    private static String missRule(DailyStatus status, DailySettings settings) {
+        if (!settings.resetOnMissedDay()) {
+            return "Missed days do not reset your streak";
+        }
+        if (DailyRewardService.usesGrace(status, settings)) {
+            return "Grace day in use, claim today to keep your streak";
+        }
+        if (DailyRewardService.effectiveGrace(status, settings) > 0) {
+            return "Your grace day covers one missed day";
+        }
+        boolean lost = status.streak() > 0 && !claimedToday(status)
+                && DailyRewardService.nextStreak(status, settings) == 1;
+        return lost ? "Streak lost, your next claim starts at day 1" : "Missing a day resets your streak";
+    }
+
+    private static boolean claimedAhead(DailyStatus status) {
+        return status.lastClaimDay().map(day -> day.isAfter(status.today())).orElse(false);
+    }
+
+    private static boolean claimedToday(DailyStatus status) {
+        return status.lastClaimDay().map(day -> !day.isBefore(status.today())).orElse(false);
+    }
+
+    private static List<Component> limitWarning() {
+        return List.of(
+                HubSupport.text("Balance limit: this may pay no coins", ChatFormatting.RED),
+                HubSupport.text("Claiming still uses up today's reward", ChatFormatting.GRAY));
+    }
+
+    private List<Component> rewardLore(LongFunction<String> money, int day) {
         List<Component> lore = new ArrayList<>();
-        lore.add(HubSupport.text("Reward: " + runtime.economy().format(DailyRewardService.rewardFor(day, settings)),
+        lore.add(HubSupport.text("Reward: " + money.apply(DailyRewardService.rewardFor(day, settings)),
                 ChatFormatting.YELLOW));
         Long bonus = settings.milestoneBonuses().get(day);
         if (bonus != null) {
-            lore.add(HubSupport.text("Milestone bonus: " + runtime.economy().format(bonus), ChatFormatting.AQUA));
+            lore.add(HubSupport.text("Milestone bonus: " + money.apply(bonus), ChatFormatting.AQUA));
         }
         return lore;
     }
@@ -221,13 +286,16 @@ public final class DailyScreen implements MenuView {
                     Component.literal("You already claimed today's reward"));
             case BUSY -> Feedback.error(player, Component.literal("The economy is busy, try again"));
             case UNAVAILABLE -> Feedback.error(player, Component.literal("Economy unavailable"));
-            case FAILED -> {
-                boolean atLimit = claim.ledger()
-                        .map(result -> result.status() == TransactionResult.Status.LIMIT_EXCEEDED).orElse(false);
-                Feedback.error(player, Component.literal(atLimit
-                        ? "Balance at maximum; streak day " + claim.streak() + " preserved"
-                        : "Could not claim your daily reward"));
-            }
+            case FAILED -> Feedback.error(player, Component.literal(failure(claim)));
         }
+    }
+
+    static String failure(DailyClaim claim) {
+        boolean overLimit = claim.ledger()
+                .map(result -> result.status() == TransactionResult.Status.LIMIT_EXCEEDED).orElse(false);
+        return overLimit
+                ? "No coins paid, the reward would go over the balance limit. Day " + claim.streak()
+                        + " still counts for your streak"
+                : "Could not claim your daily reward";
     }
 }

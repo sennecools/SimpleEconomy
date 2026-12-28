@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -290,6 +292,260 @@ class DailyRewardServiceTest {
         assertEquals(7, DailyRewardService.nextStreak(oneMissedWithGrace, keep));
         assertFalse(DailyRewardService.usesGrace(oneMissedWithGrace, keep));
         assertThrows(IllegalArgumentException.class, () -> DailyRewardService.rewardFor(0, reset));
+    }
+
+    @Test
+    void peekReadsOnceAndThenAnswersFromMemory() throws Exception {
+        daily.connected(player);
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        DailyStatus unclaimed = new DailyStatus(0, 0, Optional.empty(), LocalDate.parse("2026-12-07"));
+        assertEquals(Optional.of(unclaimed), daily.peekOrRequest(player));
+
+        insertRow(player, 3, "2026-12-07");
+        assertEquals(Optional.of(unclaimed), daily.peekOrRequest(player));
+        awaitReads();
+        assertEquals(Optional.of(unclaimed), daily.peekOrRequest(player));
+    }
+
+    @Test
+    void statusReadFillsThePeekAndAlwaysReadsAgain() throws Exception {
+        daily.connected(player);
+        assertEquals(0, daily.status(player).join().streak());
+        assertEquals(0, daily.peekOrRequest(player).orElseThrow().streak());
+        insertRow(player, 3, "2026-12-07");
+        assertEquals(3, daily.status(player).join().streak());
+        assertEquals(3, daily.peekOrRequest(player).orElseThrow().streak());
+    }
+
+    @Test
+    void statusJoinsTheReadThatPeekStarted() {
+        daily.connected(player);
+        CompletableFuture<Void> first = new CompletableFuture<>();
+        CompletableFuture<Void> second = new CompletableFuture<>();
+        try {
+            blockReads(first);
+            assertEquals(Optional.empty(), daily.peekOrRequest(player));
+            blockReads(second);
+            CompletableFuture<DailyStatus> status = daily.status(player);
+            assertFalse(status.isDone());
+            first.complete(null);
+            // A read of its own would still wait behind the second block.
+            assertEquals(0, status.orTimeout(10, TimeUnit.SECONDS).join().streak());
+        } finally {
+            first.complete(null);
+            second.complete(null);
+        }
+    }
+
+    @Test
+    void anImportDropsCachedStatusAndPendingReads() throws Exception {
+        daily.connected(player);
+        assertEquals(0, daily.status(player).join().streak());
+        insertRow(player, 40, "2026-12-06");
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        CompletableFuture<DailyStatus> pending;
+        try {
+            blockReads(gate);
+            pending = daily.status(player);
+            daily.forgetAll();
+        } finally {
+            gate.complete(null);
+        }
+        pending.join();
+        awaitReads();
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertEquals(40, daily.peekOrRequest(player).orElseThrow().streak());
+    }
+
+    @Test
+    void claimDropsTheKnownStatusAndReadsStartedBeforeIt() {
+        daily.connected(player);
+        daily.status(player).join();
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        CompletableFuture<DailyStatus> before;
+        try {
+            blockReads(gate);
+            before = daily.status(player);
+            assertEquals(DailyClaim.Status.CLAIMED, daily.claim(player).join().status());
+        } finally {
+            gate.complete(null);
+        }
+        before.join();
+        awaitReads();
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        DailyStatus claimed = daily.peekOrRequest(player).orElseThrow();
+        assertEquals(1, claimed.streak());
+        assertTrue(claimed.claimedToday());
+    }
+
+    @Test
+    void cancelledClaimObserverDoesNotPreventCacheCleanup() {
+        daily.connected(player);
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        try {
+            kit.db.write("test.block", tx -> gate.join());
+            assertTrue(daily.claim(player).cancel(false));
+        } finally {
+            gate.complete(null);
+        }
+        kit.db.write("test.sync", tx -> 0).join();
+        assertEquals(1, daily.status(player).join().streak());
+        assertEquals(1, daily.peekOrRequest(player).orElseThrow().streak());
+    }
+
+    @Test
+    void peekStaysEmptyWhileAClaimIsOpenEvenAfterRejoining() {
+        daily.connected(player);
+        daily.status(player).join();
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        CompletableFuture<DailyClaim> claim;
+        try {
+            kit.db.write("test.block", tx -> gate.join());
+            claim = daily.claim(player);
+            assertEquals(Optional.empty(), daily.peekOrRequest(player));
+            daily.disconnected(player);
+            daily.connected(player);
+            assertEquals(0, daily.status(player).join().streak());
+            assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        } finally {
+            gate.complete(null);
+        }
+        assertEquals(DailyClaim.Status.CLAIMED, claim.join().status());
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertEquals(1, daily.peekOrRequest(player).orElseThrow().streak());
+    }
+
+    @Test
+    void onlyOnlinePlayersAreRemembered() {
+        assertEquals(0, daily.status(player).join().streak());
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+
+        daily.connected(player);
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        try {
+            blockReads(gate);
+            assertEquals(Optional.empty(), daily.peekOrRequest(player));
+            daily.disconnected(player);
+        } finally {
+            gate.complete(null);
+        }
+        awaitReads();
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        daily.connected(player);
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        assertThrows(IllegalArgumentException.class, () -> daily.peekOrRequest(SystemAccounts.MINT));
+    }
+
+    @Test
+    void failedReadsBackOffBeforeTheNextRequest() {
+        daily.connected(player);
+        rename("daily_rewards", "daily_rewards_away");
+        assertPeekStaysEmpty();
+        kit.clock.advance(Duration.ofSeconds(5));
+        assertPeekStaysEmpty();
+        rename("daily_rewards_away", "daily_rewards");
+        kit.clock.advance(Duration.ofSeconds(9));
+        assertPeekStaysEmpty();
+        kit.clock.advance(Duration.ofSeconds(1));
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertTrue(daily.peekOrRequest(player).isPresent());
+    }
+
+    @Test
+    void clockSetBackDoesNotStretchTheBackOff() {
+        daily.connected(player);
+        rename("daily_rewards", "daily_rewards_away");
+        assertPeekStaysEmpty();
+        rename("daily_rewards_away", "daily_rewards");
+        kit.clock.advance(Duration.ofHours(-1));
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertTrue(daily.peekOrRequest(player).isPresent());
+    }
+
+    @Test
+    void knownStatusFollowsTheServerDayAcrossDstAndZoneChanges() {
+        kit.configure(c -> withDaily(c, new DailySettings(ZoneId.of("Europe/Brussels"), c.daily().cycleRewards(),
+                c.daily().milestoneBonuses(), true, false)));
+        kit.clock.set(Instant.parse("2027-03-27T22:30:00Z"));
+        daily.connected(player);
+        assertEquals(DailyClaim.Status.CLAIMED, daily.claim(player).join().status());
+        daily.status(player).join();
+        assertTrue(daily.peekOrRequest(player).orElseThrow().claimedToday());
+
+        kit.clock.set(Instant.parse("2027-03-27T23:00:00Z"));
+        DailyStatus nextDay = daily.peekOrRequest(player).orElseThrow();
+        assertEquals(LocalDate.parse("2027-03-28"), nextDay.today());
+        assertFalse(nextDay.claimedToday());
+
+        kit.clock.set(Instant.parse("2027-03-28T21:59:00Z"));
+        assertEquals(LocalDate.parse("2027-03-28"), daily.peekOrRequest(player).orElseThrow().today());
+        kit.clock.set(Instant.parse("2027-03-28T22:00:00Z"));
+        assertEquals(LocalDate.parse("2027-03-29"), daily.peekOrRequest(player).orElseThrow().today());
+
+        kit.configure(c -> withDaily(c, new DailySettings(ZoneId.of("UTC"), c.daily().cycleRewards(),
+                c.daily().milestoneBonuses(), true, false)));
+        assertEquals(LocalDate.parse("2027-03-28"), daily.peekOrRequest(player).orElseThrow().today());
+    }
+
+    @Test
+    void effectiveGraceCountsOnlyProtectionLeftForAnotherMissedDay() {
+        DailySettings reset = kit.config.get().daily();
+        DailySettings keep = new DailySettings(reset.zone(), reset.cycleRewards(), reset.milestoneBonuses(), false, true);
+        LocalDate today = LocalDate.parse("2026-12-07");
+        int[] leftByGap = {1, 1, 0, 0, 0};
+        for (int gap = 0; gap < leftByGap.length; gap++) {
+            DailyStatus status = new DailyStatus(7, 7, Optional.of(today.minusDays(gap)), today, 1);
+            assertEquals(leftByGap[gap], DailyRewardService.effectiveGrace(status, reset), "gap " + gap);
+            assertEquals(gap == 2, DailyRewardService.usesGrace(status, reset), "gap " + gap);
+            assertEquals(0, DailyRewardService.effectiveGrace(status, keep), "gap " + gap);
+        }
+        assertEquals(1, DailyRewardService.effectiveGrace(
+                new DailyStatus(7, 7, Optional.of(today.plusDays(1)), today, 1), reset));
+        assertEquals(0, DailyRewardService.effectiveGrace(
+                new DailyStatus(6, 6, Optional.of(today.minusDays(1)), today, 0), reset));
+        assertEquals(0, DailyRewardService.effectiveGrace(new DailyStatus(0, 0, Optional.empty(), today), reset));
+    }
+
+    private void assertPeekStaysEmpty() {
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        awaitReads();
+        assertEquals(Optional.empty(), daily.peekOrRequest(player));
+    }
+
+    private void awaitReads() {
+        kit.db.read("test.sync", connection -> 0).join();
+    }
+
+    private void blockReads(CompletableFuture<Void> gate) {
+        kit.db.read("test.block", connection -> gate.join());
+    }
+
+    private void insertRow(UUID id, int streak, String day) {
+        kit.fund(id, 1);
+        update("INSERT INTO daily_rewards (account_id, streak, best_streak, last_claim_day, total_claims, updated_at) "
+                + "VALUES ('" + id + "', " + streak + ", " + streak + ", '" + day + "', 1, 0)");
+    }
+
+    private void rename(String from, String to) {
+        update("ALTER TABLE " + from + " RENAME TO " + to);
+    }
+
+    private void update(String sql) {
+        kit.db.write("test.update", tx -> {
+            try (Statement statement = tx.connection().createStatement()) {
+                return statement.executeUpdate(sql);
+            }
+        }).join();
     }
 
     private static EconomyConfig withDaily(EconomyConfig c, DailySettings daily) {

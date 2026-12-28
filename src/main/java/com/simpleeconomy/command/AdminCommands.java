@@ -121,7 +121,10 @@ final class AdminCommands {
         // Components commit one by one, so reload even when a later component failed.
         return run.handle((report, failure) -> runtime.economy().refreshCache())
                 .thenCompose(Function.identity())
-                .whenCompleteAsync((ignored, failure) -> reloadMarket(runtime, source), runtime.mainThread())
+                .whenCompleteAsync((ignored, failure) -> {
+                    runtime.daily().forgetAll();
+                    reloadMarket(runtime, source);
+                }, runtime.mainThread())
                 .thenCompose(ignored -> run);
     }
 
