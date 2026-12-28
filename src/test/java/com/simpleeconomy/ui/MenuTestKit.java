@@ -37,7 +37,11 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.server.permission.PermissionAPI;
 import net.neoforged.neoforge.server.permission.handler.DefaultPermissionHandler;
 import net.neoforged.neoforge.server.permission.nodes.PermissionNode;
-//?}
+//?} else {
+/*import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+
+import java.util.IdentityHashMap;
+*///?}
 import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
@@ -127,6 +131,9 @@ final class MenuTestKit {
         private RegistryAccess registries;
         private int lastContainerId;
         private Queue<Runnable> serverTasks;
+        //? if fabric {
+        /*private Map<AttachmentType<?>, Object> attachments;
+        *///?}
 
         private TestPlayer(MinecraftServer server, ServerLevel level, GameProfile profile, ClientInformation information) {
             super(server, level, profile, information);
@@ -140,6 +147,9 @@ final class MenuTestKit {
             player.inventory = new Inventory(player);
             //?}
             player.serverTasks = new ArrayDeque<>();
+            //? if fabric {
+            /*player.attachments = new IdentityHashMap<>();
+            *///?}
             player.onRegistryAccess = () -> { };
             player.registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
             player.messages = new ArrayList<>();
@@ -218,6 +228,21 @@ final class MenuTestKit {
             onRegistryAccess.run();
             return registries;
         }
+
+        //? if fabric {
+        /*// Fabric API adds these to Entity with a mixin, and unit tests run without mixins.
+        @Override
+        @SuppressWarnings("unchecked")
+        public <A> A getAttached(AttachmentType<A> type) {
+            return (A) attachments.get(type);
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <A> A setAttached(AttachmentType<A> type, A value) {
+            return (A) (value == null ? attachments.remove(type) : attachments.put(type, value));
+        }
+        *///?}
 
         @Override
         public String getScoreboardName() {

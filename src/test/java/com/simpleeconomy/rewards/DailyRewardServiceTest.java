@@ -297,8 +297,7 @@ class DailyRewardServiceTest {
     @Test
     void peekReadsOnceAndThenAnswersFromMemory() throws Exception {
         daily.connected(player);
-        assertEquals(Optional.empty(), daily.peekOrRequest(player));
-        awaitReads();
+        assertPeekStartsRead();
         DailyStatus unclaimed = new DailyStatus(0, 0, Optional.empty(), LocalDate.parse("2026-12-07"));
         assertEquals(Optional.of(unclaimed), daily.peekOrRequest(player));
 
@@ -354,8 +353,7 @@ class DailyRewardServiceTest {
         }
         pending.join();
         awaitReads();
-        assertEquals(Optional.empty(), daily.peekOrRequest(player));
-        awaitReads();
+        assertPeekStartsRead();
         assertEquals(40, daily.peekOrRequest(player).orElseThrow().streak());
     }
 
@@ -374,8 +372,7 @@ class DailyRewardServiceTest {
         }
         before.join();
         awaitReads();
-        assertEquals(Optional.empty(), daily.peekOrRequest(player));
-        awaitReads();
+        assertPeekStartsRead();
         DailyStatus claimed = daily.peekOrRequest(player).orElseThrow();
         assertEquals(1, claimed.streak());
         assertTrue(claimed.claimedToday());
@@ -414,8 +411,7 @@ class DailyRewardServiceTest {
             gate.complete(null);
         }
         assertEquals(DailyClaim.Status.CLAIMED, claim.join().status());
-        assertEquals(Optional.empty(), daily.peekOrRequest(player));
-        awaitReads();
+        assertPeekStartsRead();
         assertEquals(1, daily.peekOrRequest(player).orElseThrow().streak());
     }
 
@@ -453,8 +449,7 @@ class DailyRewardServiceTest {
         kit.clock.advance(Duration.ofSeconds(9));
         assertPeekStaysEmpty();
         kit.clock.advance(Duration.ofSeconds(1));
-        assertEquals(Optional.empty(), daily.peekOrRequest(player));
-        awaitReads();
+        assertPeekStartsRead();
         assertTrue(daily.peekOrRequest(player).isPresent());
     }
 
@@ -465,8 +460,7 @@ class DailyRewardServiceTest {
         assertPeekStaysEmpty();
         rename("daily_rewards_away", "daily_rewards");
         kit.clock.advance(Duration.ofHours(-1));
-        assertEquals(Optional.empty(), daily.peekOrRequest(player));
-        awaitReads();
+        assertPeekStartsRead();
         assertTrue(daily.peekOrRequest(player).isPresent());
     }
 
@@ -512,6 +506,18 @@ class DailyRewardServiceTest {
         assertEquals(0, DailyRewardService.effectiveGrace(
                 new DailyStatus(6, 6, Optional.of(today.minusDays(1)), today, 0), reset));
         assertEquals(0, DailyRewardService.effectiveGrace(new DailyStatus(0, 0, Optional.empty(), today), reset));
+    }
+
+    private void assertPeekStartsRead() {
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        try {
+            // Without the block a quick read can finish inside the peek, which then rightly returns the status.
+            blockReads(gate);
+            assertEquals(Optional.empty(), daily.peekOrRequest(player));
+        } finally {
+            gate.complete(null);
+        }
+        awaitReads();
     }
 
     private void assertPeekStaysEmpty() {
