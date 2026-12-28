@@ -8,7 +8,7 @@ import java.util.Map;
 
 public record EconomyConfig(int configVersion, Money.Currency currency, AccountSettings accounts, MarketSettings market,
         DailySettings daily, CoinflipSettings coinflip, InterestSettings interest, StorageSettings storage,
-        TradeSettings trade) {
+        TradeSettings trade, GamesSettings games) {
 
     public static final int CURRENT_VERSION = 2;
 
@@ -24,6 +24,7 @@ public record EconomyConfig(int configVersion, Money.Currency currency, AccountS
         Checks.required("interest", interest);
         Checks.required("storage", storage);
         Checks.required("trade", trade);
+        Checks.required("games", games);
     }
 
     public static EconomyConfig defaults() {
@@ -40,6 +41,6 @@ public record EconomyConfig(int configVersion, Money.Currency currency, AccountS
                 new CoinflipSettings(true, money.ofWhole(10), money.ofWhole(100_000), 0, 120, 3, 60),
                 new InterestSettings(true, 100, money.ofWhole(250), 0),
                 new StorageSettings(1024, 256, 5_000, 250, 15, 5),
-                TradeSettings.defaults());
+                TradeSettings.defaults(), GamesSettings.defaults(money));
     }
 }

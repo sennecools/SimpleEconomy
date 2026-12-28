@@ -37,7 +37,7 @@ public final class ConfigCodec {
                 throw Checks.invalid("configVersion", "unsupported version " + version);
             }
             Node node = new Node(root, "").only("configVersion", "currency", "accounts", "market", "daily",
-                    "coinflip", "interest", "storage", "trade");
+                    "coinflip", "interest", "storage", "trade", "games");
             Money.Currency currency = currency(node.object("currency"));
             Money money = new Money(currency);
             return new EconomyConfig(version, currency,
@@ -48,7 +48,9 @@ public final class ConfigCodec {
                     interest(node.object("interest"), money),
                     storage(node.object("storage")),
                     // Optional so that config files from before /trade keep loading.
-                    node.has("trade") ? trade(node.object("trade")) : TradeSettings.defaults());
+                    node.has("trade") ? trade(node.object("trade")) : TradeSettings.defaults(),
+                    // Optional so that config files from before the games keep loading.
+                    node.has("games") ? GamesCodec.read(node.object("games"), money) : GamesSettings.defaults(money));
         } catch (IllegalArgumentException e) {
             throw new ConfigException(e.getMessage(), e);
         }
@@ -137,6 +139,8 @@ public final class ConfigCodec {
         tradeJson.addProperty("cooldownSeconds", trade.cooldownSeconds());
         tradeJson.addProperty("itemPlaces", trade.itemPlaces());
         tradeJson.addProperty("taxBps", trade.taxBps());
+
+        root.add("games", GamesCodec.write(config.games(), money));
 
         return GSON.toJson(root) + "\n";
     }
@@ -252,7 +256,7 @@ public final class ConfigCodec {
         return amount.getAsLong();
     }
 
-    private record Node(JsonObject json, String path) {
+    record Node(JsonObject json, String path) {
 
         Node only(String... names) {
             Set<String> allowed = Set.of(names);

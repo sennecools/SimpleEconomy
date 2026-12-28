@@ -49,14 +49,14 @@ final class MarketTestKit implements AutoCloseable {
 
     void market(UnaryOperator<MarketSettings> change) {
         config.updateAndGet(c -> new EconomyConfig(c.configVersion(), c.currency(), c.accounts(), change.apply(c.market()),
-                c.daily(), c.coinflip(), c.interest(), c.storage(), c.trade()));
+                c.daily(), c.coinflip(), c.interest(), c.storage(), c.trade(), c.games()));
     }
 
     void maxBalance(long maxBalance) {
         config.updateAndGet(c -> new EconomyConfig(c.configVersion(), c.currency(), new AccountSettings(
                 Math.min(c.accounts().startingBalance(), maxBalance), maxBalance, c.accounts().minPayAmount(),
                 c.accounts().baltopSize(), c.accounts().historyPageSize()), c.market(), c.daily(), c.coinflip(),
-                c.interest(), c.storage(), c.trade()));
+                c.interest(), c.storage(), c.trade(), c.games()));
     }
 
     static MarketSettings with(MarketSettings m, int baseSlots, int maxExtraSlots, int maxFeatured, int maxOpenOrders,

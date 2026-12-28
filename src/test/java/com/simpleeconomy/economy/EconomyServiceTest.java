@@ -89,7 +89,7 @@ class EconomyServiceTest {
         EconomyConfig base = config.get();
         Money.Currency threeDecimals = new Money.Currency("coin", "coins", "", true, 3, true, true);
         EconomyConfig changed = new EconomyConfig(base.configVersion(), threeDecimals, base.accounts(), base.market(),
-                base.daily(), base.coinflip(), base.interest(), base.storage(), base.trade());
+                base.daily(), base.coinflip(), base.interest(), base.storage(), base.trade(), base.games());
         EconomyService mismatched = new EconomyService(db, () -> changed, clock);
         assertThrows(StorageException.class, mismatched::start);
     }
@@ -573,7 +573,7 @@ class EconomyServiceTest {
         EconomyConfig base = EconomyConfig.defaults();
         return new EconomyConfig(base.configVersion(), base.currency(),
                 new AccountSettings(startingBalance, maxBalance, minPay, 10, historyPageSize), base.market(), base.daily(),
-                base.coinflip(), base.interest(), base.storage(), base.trade());
+                base.coinflip(), base.interest(), base.storage(), base.trade(), base.games());
     }
 
     private static final class MutableClock extends Clock {
