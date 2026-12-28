@@ -11,7 +11,7 @@ signature, table or column only through the contracts owner. Section numbers are
 - **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `net.fabricmc.*`, `com.mojang.*` imports are allowed **only** in
   `com.simpleeconomy.ui`, `com.simpleeconomy.command`, `com.simpleeconomy.migration` and
   `com.simpleeconomy.SimpleEconomy`. Every other package (`api`, `core`, `config`, `storage`, `economy`,
-  `rewards`, `market`, `inventory`, `request`) is plain Java 21 plus `java.sql`, `com.google.gson` and `org.slf4j` only,
+  `rewards`, `market`, `inventory`, `request`, `trade`) is plain Java 21 plus `java.sql`, `com.google.gson` and `org.slf4j` only,
   and is unit-tested without Minecraft. sqlite-jdbc ships as `META-INF/embedded/sqlite-jdbc.jar`, never jarJar or
   `include`, and is reached only through `storage.SqliteDriver`'s isolated class loader: main code never imports
   `org.sqlite`, so other mods exporting `org.sqlite` cannot clash with it.
@@ -43,11 +43,13 @@ signature, table or column only through the contracts owner. Section numbers are
 | `market/**` | market | no |
 | `inventory/**` | inventory | no |
 | `request/**` | requests | no |
+| `trade/**` | trade | no |
 | `ui/Inventory*.java` (MC adapter for `inventory`) | inventory | yes |
 | `migration/**` (replaces planned `legacy`) | legacy | yes |
 | `ui/ServerMenu, AnvilInputMenu, Icons, Feedback` | menus | yes |
 | `ui/Market*, Shop*, Inbox*` | shopui | yes |
 | `ui/Hub*, Daily*, Coinflip*` | hub | yes |
+| `ui/Trade*`, `command/TradeCommands` | trade | yes |
 | `command/**` incl. `command/EconomyRuntime.java`, `SimpleEconomy.java` | commands | yes |
 | `command/ChatRequests, RequestCommands, RequestMutes` | requests | yes |
 
@@ -74,7 +76,8 @@ public record TransactionResult(Status status, Optional<UUID> transactionId, Tra
     static TransactionResult rejected(Status status, TransactionType type, long amount)
 public enum TransactionType { DEPOSIT, WITHDRAW, TRANSFER, STARTING_GRANT, ADMIN_ADD, ADMIN_REMOVE, ADMIN_SET,
     DAILY_REWARD, INTEREST, COINFLIP_ESCROW, COINFLIP_PAYOUT, COINFLIP_REFUND, MARKET_PURCHASE, MARKET_BUYBACK,
-    BUY_ORDER_ESCROW, BUY_ORDER_FILL, BUY_ORDER_REFUND, SHOP_SLOT_PURCHASE, SHOP_FEATURE_PURCHASE, LEGACY_IMPORT }
+    BUY_ORDER_ESCROW, BUY_ORDER_FILL, BUY_ORDER_REFUND, SHOP_SLOT_PURCHASE, SHOP_FEATURE_PURCHASE, LEGACY_IMPORT,
+    TRADE }                                              // 2.4.0
 public final class api.internal.ApiInstaller { install(impl); boolean uninstall(impl); SimpleEconomyAPI current(); } // SimpleEconomy-internal
 ```
 
@@ -127,7 +130,8 @@ are integer seconds. A v1 file (no `configVersion`) is migrated: copied to `conf
 
 ```java
 public record EconomyConfig(int configVersion, Money.Currency currency, AccountSettings accounts, MarketSettings market,
-        DailySettings daily, CoinflipSettings coinflip, InterestSettings interest, StorageSettings storage) {
+        DailySettings daily, CoinflipSettings coinflip, InterestSettings interest, StorageSettings storage,
+        TradeSettings trade) {
     public static final int CURRENT_VERSION = 2;
     public static EconomyConfig defaults();
 }
@@ -141,6 +145,7 @@ public record CoinflipSettings(boolean enabled, long minStake, long maxStake, in
 public record InterestSettings(boolean enabled, int rateBps, long maxPayout, long minimumBalance)
 public record StorageSettings(int writerQueueCapacity, int readerQueueCapacity, int busyTimeoutMillis,
         long slowOperationWarnMillis, int shutdownTimeoutSeconds, int backupsToKeep)
+public record TradeSettings(boolean enabled, int requestSeconds, int cooldownSeconds, int itemPlaces, int taxBps)
 
 public final class ConfigService {
     public static ConfigService load(Path file) throws ConfigException;   // creates defaults if missing; invalid file throws
@@ -157,12 +162,17 @@ Compact constructors validate and throw `IllegalArgumentException("<json.path>: 
 immutable. Rules: all money ≥ 0; `startingBalance ≤ maxBalance`; `minPayAmount ≥ 1`; tax/fee bps 0..10 000;
 `cycleRewards.size() ∈ {7, 14, 30}`; milestone keys ≥ 1; `minStake ≥ 1 ≤ maxStake`; queue capacities ≥ 16;
 page/top sizes 1..100. `maxUnitPrice` caps the price of one listing purchase, and the per-item price of buy orders and
-buyback; `maxListingStock` counts items and also caps the items of one purchase call.
+buyback; `maxListingStock` counts items and also caps the items of one purchase call. Trade: `requestSeconds` 10..600,
+`cooldownSeconds` 0..3600, `itemPlaces` 1..9, `taxBps` 0..10 000.
 
 Defaults: currency `DEFAULT_CURRENCY`; accounts `100`, `1000000000`, `0.01`, 10, 10; market 500 bps, 9 base, 18 extra,
 `1000`, `500`, 86 400 s, 7, `1000000`, 100 000, 32, true, 5; daily `UTC`, `[100,150,200,250,300,350,400]`,
 `{7: 500, 14: 1500, 28: 5000}`, true, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
-storage 1024, 256, 5000 ms, 250 ms, 15 s, 5.
+storage 1024, 256, 5000 ms, 250 ms, 15 s, 5; trade true, 60 s, 30 s, 9, 0 bps.
+
+`trade` (2.4.0) is optional as a whole: a file without it loads with the defaults and is not rewritten. If it is there, all
+five keys are required. `configVersion` stays 2. A new or v1-migrated file contains it, and 2.3.0 and older refuse it as an
+unknown key (§10.8). `EconomyConfig` has no constructor without `trade`, so no caller can reset it by accident.
 
 Hot reload (`/simpleeconomy reload`): `currency.decimals` change is rejected (error, must match DB `meta.currency_decimals`);
 `storage.*` changes are kept in the file and listed in `restartRequired`; everything else applies immediately.
@@ -463,6 +473,8 @@ CREATE TABLE sale_notices (
 - A database at version 1 or 2 goes to 3 in one start, after the backup `economy.sqlite.v<1|2>-<timestamp>.bak` (§5.2).
 - Rollback: a jar without V3 refuses the database and the economy stays off. Stop the server, put back a backup that jar
   can open and remove `-wal`/`-shm`. Every later economy change is lost; there is no downgrade conversion.
+- 2.4.0 adds no migration and no new `InboxSource`, `HandoffState` or `HandoffDirection` value, so 2.3.0 can still read
+  everything (§10.8). An unknown `InboxSource` would make a whole inbox unreadable for an older jar.
 
 ## 7. Accounts and ledger — `com.simpleeconomy.economy` (economy lane)
 
@@ -652,6 +664,8 @@ public final class HandoffService {
     public UUID addToInbox(Tx tx, UUID account, ItemLine line, InboxSource source, String sourceRef) throws SQLException;
     public <R> CompletableFuture<DepositResult<R>> depositFromPlayer(PlayerInventoryPort player, String purpose,
             List<TakeRequest> takes, DepositEffect<R> effect);
+    public <R> CompletableFuture<ExchangeResult<R>> exchange(UUID exchangeId, ExchangeSide first, ExchangeSide second,
+            BooleanSupplier enterSettling, ExchangeWork<R> work);                                     // §10.7
     public CompletableFuture<ClaimResult> claim(PlayerInventoryPort player, List<UUID> inboxIds);   // empty = all AVAILABLE
     public CompletableFuture<List<InboxEntry>> inbox(UUID account);                                   // AVAILABLE, oldest first
     public CompletableFuture<RecoveryReport> recover(PlayerInventoryPort player);                     // login, inbox open
@@ -661,7 +675,7 @@ public final class HandoffService {
 }
 public record DepositDecision<R>(boolean accepted, Optional<R> value)
 public record DepositResult<R>(DepositResult.Status status, Optional<R> value, List<ItemLine> returnedToInbox)
-    enum Status { ACCEPTED, RETURNED_TO_INBOX, ITEMS_MISSING, PLAYER_OFFLINE, IN_PROGRESS, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
+    enum Status { ACCEPTED, RETURNED_TO_INBOX, ITEMS_MISSING, TOO_MUCH_DATA, PLAYER_OFFLINE, IN_PROGRESS, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
 public record ClaimResult(ClaimResult.Status status, List<ItemLine> delivered, List<ItemLine> remaining)
     enum Status { CLAIMED, PARTIAL, NOTHING_TO_CLAIM, NO_SPACE, PLAYER_OFFLINE, IN_PROGRESS, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
 public record RecoveryReport(int committed, int aborted, int returnedToInbox, int markersCleared)
@@ -684,6 +698,10 @@ handoff per player is in flight (`IN_PROGRESS` otherwise); `recover` skips in-fl
    `clearMarker(id)`.
 
 ### 10.4 Player → DB (`depositFromPlayer`: listing stock, restock, buy-order fill, buyback)
+0. `ItemDataLimits.accepts` (2.4.0): at most 60,000 bytes of modified UTF-8 per item text and 256 KiB for all lines
+   together. Over it: `TOO_MUCH_DATA`, with no journal and no item touched; the market passes it on as
+   `MarketStatus.TOO_MUCH_DATA`. The marker stores the text as an NBT string, which ends at 65,535 bytes. Above that, a
+   crash between the player file and write B could not bring the item back. Items already in shops or inboxes are not checked.
 1. Write A: insert journal `FROM_PLAYER/PREPARED` with the requested lines.
 2. Main thread: `takeAndPersist(id, takes)` removes exactly the requested items (never from the cursor stack), stores marker
    `{id, FROM_PLAYER, taken}`, writes the player file durably. `false` → write `ABORTED`, `ITEMS_MISSING`.
@@ -727,6 +745,63 @@ public final class InventoryEvents {
   `<world>/playerdata/<uuid>.dat.se-tmp`, `FileChannel.force(true)`, `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` onto
   `<uuid>.dat` (`server.getWorldPath(LevelResource.PLAYER_DATA_DIR)`). On any failure undo the in-memory change exactly and
   throw `PersistException`. No access transformer or mixin is needed.
+
+### 10.7 Exchange between two players (`exchange`, 2.4.0)
+```java
+public record ExchangeSide(PlayerInventoryPort player, List<TakeRequest> takes) {}              // takes may be empty
+public interface ExchangeWork<R> {
+    Optional<R> check(Tx tx) throws SQLException;                          // before anything is taken; a value rejects; no writes
+    Optional<R> settle(Tx tx) throws SQLException;                         // moves the coins; must reject before it writes
+}
+public record ExchangeResult<R>(Outcome outcome, Cause cause, Optional<R> rejection, boolean deliverNow,
+        List<UUID> firstInbox, List<UUID> secondInbox) {
+    enum Outcome { DONE, NOTHING_MOVED, RETURNED, UNRESOLVED }
+    enum Cause { NONE, REJECTED, GATE, IN_PROGRESS, ITEMS_MISSING, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
+}
+```
+Two ordinary `FROM_PLAYER` journals and one transaction that settles both. The future never fails.
+
+| Step | Thread | What happens |
+|---|---|---|
+| Lock | main | Both accounts in flight, else `NOTHING_MOVED/IN_PROGRESS`. An offer over the limits of §10.4 is `GATE` |
+| A | DB | `work.check`, then always two `PREPARED` journals, purpose `trade:<exchangeId>`. No items on a side: payload `[]` |
+| Take | main, one task | `enterSettling`, then `takeAndPersist` for each side with items. False: both `ABORTED`, `NOTHING_MOVED/GATE` |
+| B | DB, one tx | Both journals must be `PREPARED`. `work.settle`, inbox rows for the other player, both `COMMITTED`. Rejected: each side's items to its own inbox and `RETURNED_TO_INBOX`; no items: `ABORTED` |
+| Clean | main | Clear the markers, release the locks, complete the result |
+
+- Received rows have source `HANDOFF_RETURN`, reference `trade:<exchangeId>` and a fixed id made from the exchange id, side
+  and index. A normal return has a bare handoff id there; that is how `/inbox` shows `From: Trade`.
+- `firstInbox` and `secondInbox` are the rows that now belong to that player: received after `DONE`, their own after
+  `RETURNED`. The caller delivers them with `claim`, and only with `deliverNow`.
+- A write without a sure answer is never called failed. The journals decide: both `COMMITTED` is `DONE` without
+  `deliverNow`, both `PREPARED` is returned. In these cases the markers stay, because the commit may not be on disk yet.
+- `UNRESOLVED`: items left an inventory and the end is not known yet. They are safe in journal and marker, and `recover`
+  finishes it when the inbox opens or at the next login. Never tell a player that such a trade was cancelled.
+
+### 10.8 Crash and rollback of an exchange
+Recovery is the `recover` of §10.5, for each player separately; one may log in months before the other.
+
+| Crash after | On disk | Recovery | Result |
+|---|---|---|---|
+| Lock, or while the offers are edited | nothing | none | Nothing moved |
+| A | 2 `PREPARED`, no markers | both `ABORTED` | Nothing moved |
+| First player file | first has a marker | first: own inbox; second: `ABORTED` | All back, no coins moved |
+| Second player file | both markers | both to own inbox | All back, no coins moved |
+| Take, a side without items | `PREPARED` with `[]`, no marker | that side `ABORTED` | No coins moved |
+| B, also when it reported an error | both `COMMITTED`, markers | markers cleared | Done: items in inbox, coins moved |
+| Clean, or during delivery | as after a purchase | `claim` recovery (§10.5) | Done: items in inventory or inbox |
+
+One side can never be paid without the other: B is one transaction, and both player files are on disk before it.
+
+**Old jar.** 2.3.0 recovers every row of this table: journals, markers, inbox rows and schema are the old format. No
+database restore. One manual step: remove `trade` from `config.json` if it is there, or the economy stays off (§4). Received
+items show `From: Handoff return` there, and `request_mute:` rows are ignored and kept.
+
+**Not covered**, the same as for the market and vanilla:
+- World and player files are saved at different times. After a crash an older chest can still hold an item that its owner
+  already took out and traded.
+- A backpack that keeps its content outside the item moves once, with its id. After a crash that content can be as old as
+  the last world save.
 
 ## 11. Market — `com.simpleeconomy.market` (market lane)
 
@@ -795,7 +870,7 @@ public record Purchase(UUID listingId, long quantity, long totalPrice, long tax,
 public record Buyback(UUID listingId, long quantity, long totalPaid, TransactionResult ledger)
 public record MarketResult<T>(MarketStatus status, Optional<T> value)   // on STALE_TERMS/OUT_OF_STOCK value = current record
 public enum MarketStatus { SUCCESS, NOT_FOUND, NOT_OWNER, STALE_TERMS, OUT_OF_STOCK, INSUFFICIENT_FUNDS, LIMIT_EXCEEDED,
-    NO_FREE_SLOT, FEATURE_LIMIT, BUDGET_EXHAUSTED, ITEMS_MISSING, INVALID, DISABLED, IN_PROGRESS, BUSY, UNAVAILABLE, FAILED }
+    NO_FREE_SLOT, FEATURE_LIMIT, BUDGET_EXHAUSTED, ITEMS_MISSING, TOO_MUCH_DATA, INVALID, DISABLED, IN_PROGRESS, BUSY, UNAVAILABLE, FAILED }
 public enum ShopKind { PLAYER, ADMIN }
 public enum ListingState { ACTIVE, REMOVED }
 public enum BuyOrderState { OPEN, FILLED, CANCELLED }
@@ -915,6 +990,7 @@ open view, then `redraw`.
 | `MarketScreen` | `open(ServerPlayer)` — `/shops`; `openShop(ServerPlayer, UUID shopId)` — `/shop <player>` | shopui |
 | `ShopManageScreen` | `open(ServerPlayer)` — `/shop` | shopui |
 | `InboxScreen` | `open(ServerPlayer)` — `/inbox` | shopui |
+| `TradeSessions` | an instance, `EconomyRuntime.trades()`: `request(sender, target)`, `open(player)`, `cancel(player)` — `/trade` (§13.6) | trade |
 | `MarketCategories` | `MarketCategory classify(ItemStack)` | shopui |
 
 ### 12.3 Screens
@@ -1031,6 +1107,33 @@ net of the whole purchases.
 | Better-UI 3.5.0, server 2.1.0 or older | Size 1, price per item, no stock on the icon, old layouts, ordinary click to confirm |
 | No Better-UI | Everything is in names and lore; transaction buttons need Shift |
 
+### 12.6 Trade menus on the wire (2.4.0, shared with Better-UI 3.9.0)
+Two chest menus of 6 rows, titled exactly `Trade` and `Confirm trade`. You are on the left, the other player (`Jade` below)
+on the right. No own packets. An older Better-UI shows the plain chest.
+
+| Slots | `Trade` | `Confirm trade` (frozen terms) |
+|---|---|---|
+| 0, 8 | Heads: `You: ready` or `You: not ready`; `Jade: ready` or `Jade: not ready` | `You: your turn` or `You: confirmed`, lore balance before `->` after; `Jade: confirmed` or `Jade: not confirmed` |
+| 1 | `You add 50 coins`; left types an amount, right clears | `You give 50 coins` |
+| 7 | `Jade adds 100 coins` | `You get 95 coins`, lore `Tax: 5 coins` if there is tax |
+| 9-11, 18-20, 27-29 | Your offer; a click takes the line back | The same places, no clicks |
+| 15-17, 24-26, 33-35 | Their offer | The same places, no clicks |
+| 12, 21, 30 and 14, 23, 32 | Panes per row, yours and theirs: `Not ready`, `This row changed`, `Ready` | `Not confirmed`, `Confirmed` |
+| 22 | Bell `Jade changed the offer` with one line per change (`Diamond: 32 -> 16`) and `Ready is off for both`; else clock `Waiting for Jade` or `Jade is typing an amount`; else filler | filler |
+| 45 | filler | `Back to the offers`, until both have confirmed |
+| 48 | `Nothing offered yet`; clock `Ready in 2`, count = seconds; `Ready`; `Not ready` | filler |
+| 49 | Book `How to trade` | Clock `Read it first` for 1 second; transaction button, first lore line `Shift-click to trade`; clock `Waiting for Jade`; clock `Trading...` |
+| 50 | `Cancel trade` | `Cancel trade`; gray and without effect once items are being moved |
+| Own inventory | Left offers the stack, right one more | no clicks |
+
+- With fewer `itemPlaces` the last places of both sides are filler.
+- After an item's own lore come the server's lines, in this order: `Real item: minecraft:paper` (renamed item or written
+  book), `Changed`, `Click to take it back`. Read them from the end: players control everything above them.
+- Marks and bell stay until that viewer presses Ready. A changed icon may also blink; use the `Changed` line, not the glint.
+- Offered icons are display copies with a readable name and tooltip. They are never handed out.
+- `Confirm trade` always gets a new container id, so a late click can never confirm other terms.
+- Coin prompt: anvil titled `Your coins`.
+
 ## 13. Commands and lifecycle — `com.simpleeconomy.command` (commands lane)
 
 ### 13.1 Runtime
@@ -1053,9 +1156,10 @@ public final class EconomyRuntime {
     public InterestService interest();
     public LegacySavedDataImporter legacyImporter();
     public ChatRequests requests();                      // §13.5
+    public TradeSessions trades();                       // §13.6
 }
 public final class Permissions {
-    public static final Node USE, PAY, BALANCE_OTHERS, SHOP, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
+    public static final Node USE, PAY, BALANCE_OTHERS, SHOP, TRADE, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
     public static final class Node {}                    // opaque
     public static boolean check(ServerPlayer player, Node node);
 }
@@ -1067,7 +1171,8 @@ Fabric: vanilla operator levels only; no permission nodes and no permissions-mod
 ### 13.2 Startup (NeoForge `ServerStartingEvent`, Fabric `SERVER_STARTED`), fail closed
 1. `ConfigService.load(<server dir>/config/simpleeconomy/config.json)`
 2. `DbExecutor.open(server.getWorldPath(LevelResource.ROOT).resolve("data/simpleeconomy/economy.sqlite"), cfg.storage(), mainThread, Clock.systemUTC())`
-3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`, then `new ChatRequests(runtime)` as the last service; it loads the mutes
+3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`, then `new ChatRequests(runtime)`, which loads the mutes,
+   and last `new TradeSessions(runtime)`, which registers the request type `trade`
 4. `interest.payCompletedWeek()` (async), then `ApiInstaller.install(economy)`.
 
 Any exception: log ERROR, close what opened, no runtime. Commands still register and reply "Economy unavailable".
@@ -1081,9 +1186,10 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
 - `PlayerEvent.Clone` (NeoForge only): `InventoryEvents.onClone`.
 - `ServerTickEvent.Post` / `END_SERVER_TICK`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
   the daily reminder 40 ticks after a join, when `shouldRemind` and the player has `DAILY`;
-  `interest.payCompletedWeek()` every 6000 ticks; `requests.tick()` every tick.
+  `interest.payCompletedWeek()` every 6000 ticks; `requests.tick()` and `trades.tick()` every tick.
 - `PlayerLoggedOutEvent` / `ServerPlayConnectionEvents.DISCONNECT`: on the main thread, `daily.disconnected` and
-  `requests.disconnected`, both skipped when a quick rejoin already put a new player object in place.
+  `requests.disconnected`, both skipped when a quick rejoin already put a new player object in place. `trades.disconnected`
+  always runs and compares the player object, so a quick rejoin still ends the trade of the old connection.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
 - Sale notices (§11) have one path, claim then chat. `MarketEvent.Sale` only marks an online seller as due: now, or 5
   seconds after their last sale message. A join marks them due after 40 ticks. The server tick claims and sends; if the
@@ -1092,18 +1198,20 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
     possible, never more than 3 lines and `and 4 more sales: +120 coins`.
   - After a join, exactly one message for everything: `While you were away: 12 sales, 340 items, +1,250 coins`.
   - Counts are items, coins are after tax.
-- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, `requests.stop()`, close open `ServerMenu`s, stop accepting new UI actions.
+- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, `requests.stop()`, `trades.stop()`, close open `ServerMenu`s, stop accepting new UI actions.
 - `ServerStoppedEvent` / `SERVER_STOPPED`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
 
 ### 13.4 Commands
 `/menu`, `/economy`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,
 `/inbox`, `/daily`, `/coinflip [<amount> [heads|tails] [player]] | accept <id> | cancel <id>`,
+`/trade <player> | accept <player> | decline <player> | open | cancel`,
 `/requests accept|decline <id>`, `/requests mute|unmute <type>`,
 `/eco add|remove|set <player> <amount>`, `/eco import-legacy [--dry-run]`, `/simpleeconomy reload`. Amounts parse with
 `Money.parse`; offline players resolve through `EconomyCache.byName`. Each command execution uses a fresh `requestId`.
 
 ### 13.5 Chat requests — `com.simpleeconomy.request` (requests lane, no MC types)
-One player asks another in chat and nothing opens until the other accepts. No type is registered by default.
+One player asks another in chat and nothing opens until the other accepts. The only type is
+`trade` (§13.6).
 ```java
 public record RequestType(String id, String noticeKind, Supplier<RequestLimits> limits, boolean autoMatch)
     public RequestType(String id, String noticeKind, Supplier<RequestLimits> limits);          // autoMatch = false
@@ -1152,6 +1260,40 @@ public final class ChatRequestService {
 - Mutes are `meta` rows `request_mute:<uuid>:<kind>`, loaded at start and written async. Where Better-UI knows the kind,
   it owns the switch and there is no own row. `NoticePreferences.notices` includes the kinds of registered types.
 
+### 13.6 Trade — `com.simpleeconomy.trade` (rules, no MC types) and `ui.TradeSessions` (trade lane)
+Request type `trade`, notice kind `trade.request`, terms empty, phrase `wants to trade with you.`, `autoMatch` off.
+
+`WAITING -> EDITING -> CONFIRMING -> EXCHANGING -> SETTLING -> CLOSED`
+
+- An offer points at a slot, an exact item and a count in the owner's 36 main slots. Nothing leaves an inventory before
+  both have confirmed. A player is in at most one trade until its result is in, also after a disconnect.
+- `/trade <player>` and accepting need for both players: trading on, permission `TRADE`, not in creative or spectator, no
+  other trade. This is checked again right before items are taken.
+- Accepting opens the menu only for a player without another menu and with an empty cursor. Otherwise: chat line with
+  `[Open trade]`, which runs `/trade open`. Not opened by both within `requestSeconds`: cancelled.
+- Every change of an offer clears both Ready marks and blocks Ready for 60 ticks. Every 5 ticks, and before each step, the
+  offers are compared with the live slots; a missing item is removed or lowered, which counts as a change.
+- Both ready: `TradeTerms` freezes offers and tax, and both get `Confirm trade`. Confirm counts after 20 ticks, once per
+  player. `Back to the offers` returns both to editing.
+- Before `SETTLING` these cancel: closing the menu, another menu, disconnect, death, a changed game mode, lost permission,
+  `/trade cancel`, `enabled: false`, server stop. From `SETTLING` on nothing cancels.
+- Refused items: ones that change when they are saved and loaded, and ones over the limits of §10.4.
+- `TradeMoney`: tax is `basisPoints(coins, taxBps, FLOOR)` on what each side receives. Both must own the full amount they
+  give; coins from the same trade do not count. Checked in `check` and again in `settle`, like `maxBalance`. One netted
+  posting of type `TRADE` with reason `trade`: A `-a + b - tb`, B `-b + a - ta`, SINK `ta + tb`. All zero: no posting.
+
+| Result | What the players read |
+|---|---|
+| Cancelled | `Trade cancelled. Nothing was moved.` |
+| `NOTHING_MOVED`, both still there, cause `REJECTED`, `IN_PROGRESS`, `BUSY` or `ITEMS_MISSING` | Back to editing: `The trade did not go through: <reason>. Nothing was moved.` |
+| `NOTHING_MOVED`, else | `Trade cancelled. Nothing was moved.` |
+| `RETURNED` | `The trade did not go through: <reason>.` and `Your items are back.`, `Your items are in your /inbox.` or `Nothing of yours moved.` |
+| `DONE` | `Trade done with Jade.`, `You gave: ...`, `You got: ...`; if not delivered `Your items are waiting in /inbox.` |
+| `UNRESOLVED` | `The trade could not be finished yet. Your items are safe, see /inbox. If something is missing there, join again after the next restart.` |
+
+Audit: the ledger entry and `/transactions`, two journals and the inbox rows with the same `trade:<exchangeId>`, and one
+server log line per finished trade with both UUIDs, items, coins and tax. A trade without coins has no ledger entry.
+
 ## 14. Idempotency key registry
 
 | Type | Key |
@@ -1169,6 +1311,7 @@ public final class ChatRequestService {
 | BUY_ORDER_ESCROW / FILL / REFUND | `order:<orderId>:escrow`, `order:<orderId>:fill:<handoffId>`, `order:<orderId>:refund` |
 | SHOP_SLOT / FEATURE_PURCHASE | `shop:slot:<requestId>`, `shop:feature:<requestId>` |
 | LEGACY_IMPORT | `legacy:balance:<player>` |
+| TRADE | `trade:<exchangeId>` |
 
 ## 15. Testing conventions
 Pure lanes test against a real SQLite file in a JUnit `@TempDir` with `DbExecutor.open(..., Runnable::run,

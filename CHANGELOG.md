@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.4.0
+
+The database format stays the same and your config keeps working. To change the trade settings, add the
+[`trade` section](https://github.com/sennecools/SimpleEconomy/blob/master/README.md#configuration) yourself. Remove it
+again before you go back to an older version.
+
+- New: `/trade <player>` lets two players swap items and coins. The other player gets one chat line with **[Accept]** and
+  **[Decline]**. Nothing opens before they accept.
+- Both players see both offers live. After every change both have to press Ready again, and Ready is blocked for 3
+  seconds. A last screen then shows exactly what you give and what you get.
+- Your items stay in your inventory until both players confirm. Then items and coins move together or not at all, also if
+  the server crashes. Items that don't fit wait in `/inbox`.
+- Don't want trade requests? Click **[Stop these requests]** after you decline one, or use `/requests mute trade`.
+  `/requests unmute trade` turns them on again.
+- New permission `simpleeconomy.trade`, for everyone by default. Server owners can turn trading off, add a tax and change
+  the request time, the cooldown and the number of item places.
+- Items with an extreme amount of data (over 60,000 bytes) can no longer be put in a shop, sold to a buy order or sold
+  back to an admin shop. A server crash at the wrong moment could lose them. You keep the item and get a message.
+- For developers: `TransactionType` has a new value `TRADE`.
+
 ## 2.3.0
 
 - With Better-UI 3.6.0 or newer you can choose which messages you get, under **Notifications** in its options. There is

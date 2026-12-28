@@ -4,6 +4,7 @@ import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.command.Permissions;
 import com.simpleeconomy.inventory.ClaimResult;
 import com.simpleeconomy.inventory.InboxEntry;
+import com.simpleeconomy.inventory.InboxSource;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -97,9 +98,15 @@ public final class InboxScreen extends ShopView {
         String name = InventoryItemCodec.displayName(entry.item(), player.registryAccess());
         return ShopUi.item(player, entry.item(), name, entry.quantity(), List.of(
                 ShopUi.text("Quantity: " + entry.quantity(), ChatFormatting.WHITE),
-                ShopUi.text("From: " + ShopUi.pretty(entry.source()), ChatFormatting.GRAY),
+                ShopUi.text("From: " + source(entry), ChatFormatting.GRAY),
                 ShopUi.text("Received: " + ShopUi.date(entry.createdAt()), ChatFormatting.GRAY),
                 ShopUi.text("Click to claim", ChatFormatting.YELLOW)));
+    }
+
+    // A returned handoff has a bare id here, received trade items have "trade:<id>".
+    private static String source(InboxEntry entry) {
+        return entry.source() == InboxSource.HANDOFF_RETURN && entry.sourceRef().startsWith("trade:")
+                ? "Trade" : ShopUi.pretty(entry.source());
     }
 
     private void claim(List<UUID> inboxIds) {

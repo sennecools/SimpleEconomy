@@ -13,6 +13,7 @@ import com.simpleeconomy.rewards.InterestService;
 import com.simpleeconomy.storage.DbExecutor;
 import com.simpleeconomy.storage.StorageException;
 import com.simpleeconomy.ui.ServerMenu;
+import com.simpleeconomy.ui.TradeSessions;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
@@ -45,6 +46,7 @@ public final class EconomyRuntime {
     private final DailyReminders dailyReminders = new DailyReminders();
     private final SaleNotices saleNotices;
     private final ChatRequests requests;
+    private final TradeSessions trades;
     private boolean stopping;
 
     private EconomyRuntime(MinecraftServer server, MainThreadExecutor mainThread, Clock clock, ConfigService config,
@@ -69,6 +71,7 @@ public final class EconomyRuntime {
         legacyImporter = new LegacySavedDataImporter(db, economy, server.registryAccess(), worldData, config::current, clock);
         // Last, because it reads the services of this runtime.
         requests = new ChatRequests(this);
+        trades = new TradeSessions(this);
     }
 
     public static Optional<EconomyRuntime> current() {
@@ -114,6 +117,7 @@ public final class EconomyRuntime {
         saleNotices.stop();
         ApiInstaller.uninstall(economy);
         requests.stop();
+        trades.stop();
         for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
             if (player.containerMenu instanceof ServerMenu) {
                 player.closeContainer();
@@ -199,6 +203,10 @@ public final class EconomyRuntime {
 
     public ChatRequests requests() {
         return requests;
+    }
+
+    public TradeSessions trades() {
+        return trades;
     }
 
     public CoinflipService coinflip() {

@@ -16,7 +16,7 @@
 </div>
 
 <!-- /github-only -->
-SimpleEconomy gives your server money, player shops, daily rewards and coinflip. Players do everything from chest
+SimpleEconomy gives your server money, player shops, safe trading, daily rewards and coinflip. Players do everything from chest
 menus.
 
 ## Screenshots
@@ -42,6 +42,7 @@ menus.
 - **Balances:** pay other players, check the richest list and browse your transaction history.
 - **Player shops:** list items straight from your inventory, choose how many a buyer gets per purchase and get paid even while you are offline.
 - **Sale messages:** sellers see who bought what and what they earned, with one summary for sales made while they were away.
+- **Trading:** swap items and coins with another player, at any distance. Both confirm the exact deal before anything moves.
 - **Marketplace:** search, sort and filter every shop. Sales tax and paid featured listings are optional.
 - **Buy orders:** offer a price for an item and let other players fill it.
 - **Admin shops:** server-owned stock, limited or unlimited, with optional buyback.
@@ -96,6 +97,39 @@ Good to know:
 - Online sellers get a message when something sells. Quick sales in a row are combined. Sales made while the seller was
   offline are summed up in one message when they join.
 
+## Trading with a player
+
+1. Type `/trade <player>`. They get a chat line with **[Accept]** and **[Decline]**. Nothing opens until they accept.
+2. Click items in your inventory to offer the stack, or right-click to offer one at a time. Click the coins to type an
+   amount. Click an offered item to take it back.
+3. Press **Ready** when you like both offers. If anything changes, Ready goes off for both players and is blocked for 3
+   seconds, and the change is marked.
+4. The last screen shows exactly what you give and what you get. Hold **Shift** and left-click to confirm. With
+   Better-UI 3.9.0 or newer you click the button as usual.
+
+Your items stay in your inventory until both players have confirmed. What happens when something goes wrong:
+
+| What happens | Result |
+|---|---|
+| You close the menu, leave, die or use `/trade cancel` before both have confirmed | The trade is cancelled and nothing moves |
+| You had another menu open when the request was accepted | It stays open. Click **[Open trade]** or type `/trade open` when you are ready |
+| You use or drop an offered item | It leaves your offer, and both players have to press Ready again |
+| Someone no longer has enough coins, or would go over the maximum balance | The trade does not go through and both keep their items and coins |
+| Your inventory is full | The items wait in `/inbox` |
+| Someone leaves while the trade is being finished | It still finishes. Their items wait in `/inbox` |
+| The server crashes while the trade is being finished | It went through completely, or everyone gets their own items back in `/inbox` at the next join |
+
+Good to know:
+
+- An unanswered request ends after 60 seconds. You can have 3 open requests at a time, and after a request ends without a
+  trade you wait 30 seconds before you ask the same player again.
+- Trading works between dimensions, but not in creative or spectator mode. Worn armor and the offhand can't be offered.
+- A renamed item shows its real item ID, so nobody can sell you paper as a diamond.
+- Items with an extreme amount of data, or that would not save correctly, can't be traded.
+- **No more requests?** Use `/requests mute trade`, or click **[Stop these requests]** after you decline one. The other
+  player only reads that you are not taking requests right now. `/requests unmute trade` turns them on again. With
+  Better-UI 3.9.0 or newer there is also a switch under **Notifications** in its options.
+
 ## Commands and permissions
 
 | Command | What it does | Permission node | Default |
@@ -109,6 +143,12 @@ Good to know:
 | `/pay <player> <amount>` | Send money | `simpleeconomy.pay` | Everyone |
 | `/shops` | Browse the marketplace | `simpleeconomy.shop` | Everyone |
 | `/shop [player]` | Manage your shop, or visit someone else's | `simpleeconomy.shop` | Everyone |
+| `/trade <player>` | Ask a player to trade | `simpleeconomy.trade` | Everyone |
+| `/trade accept\|decline <player>` | Answer a trade request | `simpleeconomy.trade` | Everyone |
+| `/trade open` | Open a trade that waits for you | `simpleeconomy.trade` | Everyone |
+| `/trade cancel` | Cancel your trade, or take back your requests | `simpleeconomy.trade` | Everyone |
+| `/requests accept\|decline <id>` | Used by the chat buttons | None | Everyone |
+| `/requests mute\|unmute <type>` | Stop or allow requests, for example `trade` | None | Everyone |
 | `/daily` | Claim your daily reward | `simpleeconomy.daily` | Everyone |
 | `/coinflip` | Open the coinflip lobby | `simpleeconomy.coinflip` | Everyone |
 | `/coinflip <amount> [heads\|tails] [player]` | Start a challenge, on heads if you don't pick a side | `simpleeconomy.coinflip` | Everyone |
@@ -119,7 +159,7 @@ Good to know:
 | `/simpleeconomy reload` | Reload the config | `simpleeconomy.admin.reload` | Operator level 2 |
 
 On **NeoForge**, LuckPerms and similar mods can change who has each node. **Fabric** has no permission nodes: the defaults
-in the table always apply.
+in the table always apply. Both players need `simpleeconomy.trade` to trade.
 
 ## Configuration
 
@@ -187,6 +227,13 @@ This is the complete default `config/simpleeconomy/config.json`. You can copy it
     "slowOperationWarnMillis": 250,
     "shutdownTimeoutSeconds": 15,
     "backupsToKeep": 5
+  },
+  "trade": {
+    "enabled": true,
+    "requestSeconds": 60,
+    "cooldownSeconds": 30,
+    "itemPlaces": 9,
+    "taxBps": 0
   }
 }
 ```
@@ -209,7 +256,8 @@ How to edit it:
 
 - **Money goes in quotes**, with a dot for decimals and no currency symbol: `"250"` or `"12.50"`. Other numbers have no quotes.
 - **`Bps` settings are percentages times 100:** `100` is 1%, `500` is 5%, `10000` is 100%.
-- **Keep every key and add no comments.** Missing keys, unknown keys and comments are errors.
+- **Keep every key and add no comments.** Missing keys, unknown keys and comments are errors. The one
+  exception is the whole `trade` section: a config without it uses the defaults above.
 - **Made a mistake?** `/simpleeconomy reload` tells you what is wrong and keeps the old settings. At server start, a broken
   config keeps the economy off until you fix it and restart. The reason is in the server log.
 
@@ -276,6 +324,18 @@ Every 7th streak day earns a grace day that covers one missed day. A player can 
 | `maxOpenChallengesPerPlayer` | Open challenges per player |
 | `animationTicks` | Length of the flip animation. `20` is one second |
 
+**`trade`**: trading between players
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Turns trading on or off. Turning it off cancels trades that are still open |
+| `requestSeconds` | How long a request stays open, 10 to 600. Also how long an accepted trade waits for both players to open it |
+| `cooldownSeconds` | Wait before asking the same player again after a request ended without a trade, 0 to 3600 |
+| `itemPlaces` | Stacks each player can offer, 1 to 9 |
+| `taxBps` | Tax on the coins a player receives. `0` turns it off |
+
+Configs from before 2.4.0 don't have this section and are not changed. Add it with all five keys if you want other values.
+
 **`interest`**: weekly interest on savings
 
 | Key | Meaning |
@@ -286,7 +346,7 @@ Every 7th streak day earns a grace day that covers one missed day. A player can 
 | `minimumBalance` | Players whose balance dropped below this during the week get nothing |
 
 Interest is paid after each week ends (Monday 00:00 UTC), based on the player's lowest balance that week. Only players
-with a payment, trade, coinflip or other real transaction that week get it. Daily rewards and admin changes don't count.
+with a payment, shop sale, trade with coins, coinflip or other real transaction that week get it. Daily rewards and admin changes don't count.
 
 **`storage`**: database. The defaults suit almost every server, and changes need a restart.
 
@@ -306,6 +366,22 @@ with a payment, trade, coinflip or other real transaction that week get it. Dail
 - **Quest rewards:** run `/eco add Steve 100` from the console or a command block. Selectors like `@p` do not work.
 - **Developers:** the [API contract](https://github.com/sennecools/SimpleEconomy/blob/master/docs/contracts.md) describes what other mods can call.
 
+## Upgrading from 2.2.0 or 2.3.0
+
+Stop the server, back up the whole world folder, replace the JAR and start again. The database format and your config stay
+the same.
+
+**Going back from 2.4.0 to 2.3.0** needs no database restore:
+
+1. Stop the server.
+2. Remove the `trade` section from `config/simpleeconomy/config.json` if it is there. 2.3.0 doesn't know it and would keep
+   the economy off. A config that 2.4.0 created always has it.
+3. Put the 2.3.0 JAR back and start the server.
+
+Finished trades stay finished. If the server stopped halfway through a trade, 2.3.0 sorts it out when each player joins.
+Traded items that still wait in `/inbox` are then marked `Handoff return` instead of `Trade`. Players who muted requests
+stay muted if you update again.
+
 ## Upgrading from 2.0.0 or 2.1.0
 
 Stop the server, back up the whole world folder, replace the JAR and start again. The database is updated on the first
@@ -315,7 +391,7 @@ changed.
 
 ### Going back to an older version
 
-If you put the old JAR back without restoring the database, the economy stays off. Nothing is damaged, but you need the
+This is about going back to 2.1.0 or older. If you put the old JAR back without restoring the database, the economy stays off. Nothing is damaged, but you need the
 database from before the update. There are two ways to get it. **Both lose data, so do this soon after the update.**
 
 **Restore the whole world backup** you made before the update. This is the safe way, because items and money match again.
