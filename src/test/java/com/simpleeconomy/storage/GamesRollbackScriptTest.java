@@ -59,6 +59,7 @@ class GamesRollbackScriptTest {
         }
         JsonObject root = JsonParser.parseString(ConfigCodec.write(EconomyConfig.defaults())).getAsJsonObject();
         root.add("games", new JsonObject());
+        root.add("trade", new JsonObject());
         Files.writeString(config, root.toString());
     }
 
@@ -79,6 +80,7 @@ class GamesRollbackScriptTest {
         assertEquals(0, run.exit(), run.output());
         JsonObject expected = JsonParser.parseString(ConfigCodec.write(EconomyConfig.defaults())).getAsJsonObject();
         expected.remove("games");
+        expected.remove("trade");
         assertEquals(expected, JsonParser.parseString(Files.readString(config)));
         assertEquals(2, copies().size(), copies().toString());
 
@@ -100,16 +102,33 @@ class GamesRollbackScriptTest {
 
     @Test
     void finishesTheConfigAfterAnInterruptedRun() throws Exception {
-        String withGames = Files.readString(config);
+        String withNewSections = Files.readString(config);
         assertEquals(0, script("--apply").exit());
-        Files.writeString(config, withGames);
+        Files.writeString(config, withNewSections);
         for (Path copy : copies()) {
             Files.delete(copy);
         }
         Run run = script("--apply");
         assertEquals(0, run.exit(), run.output());
-        assertFalse(JsonParser.parseString(Files.readString(config)).getAsJsonObject().has("games"));
+        JsonObject root = JsonParser.parseString(Files.readString(config)).getAsJsonObject();
+        assertFalse(root.has("games") || root.has("trade"), root.toString());
         assertEquals(3, version());
+    }
+
+    @Test
+    void removesTradeWhenOnlyThatIsLeft() throws Exception {
+        assertEquals(0, script("--apply").exit());
+        JsonObject root = JsonParser.parseString(Files.readString(config)).getAsJsonObject();
+        JsonObject withTrade = root.deepCopy();
+        withTrade.add("trade", new JsonObject());
+        Files.writeString(config, withTrade.toString());
+        for (Path copy : copies()) {
+            Files.delete(copy);
+        }
+        Run run = script("--apply");
+        assertEquals(0, run.exit(), run.output());
+        assertEquals(root, JsonParser.parseString(Files.readString(config)));
+        assertEquals(1, copies().size(), copies().toString());
     }
 
     @Test

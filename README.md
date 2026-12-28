@@ -16,7 +16,7 @@
 </div>
 
 <!-- /github-only -->
-SimpleEconomy gives your server money, player shops, safe trading, daily rewards and coinflip. Players do everything from chest
+SimpleEconomy gives your server money, player shops, safe trading, daily rewards and games. Players do everything from chest
 menus.
 
 ## Screenshots
@@ -48,6 +48,8 @@ menus.
 - **Admin shops:** server-owned stock, limited or unlimited, with optional buyback.
 - **Daily rewards:** a 7, 14 or 30 day cycle with streak bonuses, escalating milestone bonuses on days 7, 14 and 28, a weekly grace day that protects one missed day, and a clickable reminder when you join.
 - **Coinflip:** challenge everyone or one player.
+- **Pig race:** back one of four pigs. The backers of the winner share the pot.
+- **Connect four:** play another player, for coins or for free.
 - **Weekly interest** on savings, with a rate and a payout cap you set.
 
 ## Quick start
@@ -130,6 +132,45 @@ Good to know:
   player only reads that you are not taking requests right now. `/requests unmute trade` turns them on again. With
   Better-UI 3.9.0 or newer there is also a switch under **Notifications** in its options.
 
+## Playing games
+
+`/games` opens the lobby with Coinflip, Pig race and Connect four. The games never create coins: winners are paid from the
+stakes of the players.
+
+**Pig race**
+
+- There is one race at a time for the whole server. The first stake starts a countdown of 40 seconds to join.
+- Back one of four pigs: Truffle, Biscuit, Hamlet or Turbo. Each wins one race in four on average. You can add coins to
+  your pig until the start, but not switch. To switch, take your stake back first.
+- The backers of the winner share the pot by stake. Example: you put 100 on the winner, someone else 50, and the other pigs
+  got 450. You get 400 coins and they get 200.
+- Anyone can watch without a stake.
+
+**Connect four**
+
+- Ask a player with or without a stake. Nothing happens and no coins move until they accept in chat.
+- Four in a row wins: across, up or diagonal. The winner gets both stakes.
+- You have 30 seconds per turn. Out of time means you lose. So does giving up, which takes two clicks.
+- Closing the screen does not stop the clock. `/connect4` brings you back.
+- If you lose your connection on your turn, the clock stands still for up to 30 seconds per game.
+
+**When you get your coins back**
+
+| What happened | Coins |
+|---|---|
+| You take your stake back or leave the server before the race starts | You get your stake back |
+| Fewer than two different pigs were backed | Everybody gets their stake back |
+| Nobody backed the winner | Everybody gets their stake back |
+| Connect four ends in a draw | Both players get their stake back |
+| The server stops or crashes before the result is saved | Everybody gets their stake back at the next start |
+| You leave the server during a race | The race goes on. A win is paid to your balance |
+
+A refund is always the full stake, without a fee. If you were away, chat tells you the result when you join again.
+
+**Turning invites off:** click `Chat invites` in `/games`. It covers all games, also coinflip challenges, and works without
+Better-UI. `/requests mute connect4` stops only Connect four requests and pig race messages, and `/requests unmute connect4`
+turns them back on.
+
 ## Commands and permissions
 
 | Command | What it does | Permission node | Default |
@@ -153,6 +194,15 @@ Good to know:
 | `/coinflip` | Open the coinflip lobby | `simpleeconomy.coinflip` | Everyone |
 | `/coinflip <amount> [heads\|tails] [player]` | Start a challenge, on heads if you don't pick a side | `simpleeconomy.coinflip` | Everyone |
 | `/coinflip accept\|cancel <id>` | Accept a challenge, or cancel your own | `simpleeconomy.coinflip` | Everyone |
+| `/games` | Open the games lobby | `simpleeconomy.games` | Everyone |
+| `/race` | Join or watch the pig race | `simpleeconomy.games` | Everyone |
+| `/race <pig> <amount>` | Back a pig, or add coins to it | `simpleeconomy.games` | Everyone |
+| `/race leave` | Take your stake back before the start | `simpleeconomy.games` | Everyone |
+| `/connect4` | Go back to your game, or choose a player | `simpleeconomy.games` | Everyone |
+| `/connect4 <player> [stake]` | Ask a player to play, for free if you leave out the stake | `simpleeconomy.games` | Everyone |
+| `/connect4 accept\|decline <player>` | Answer a request | `simpleeconomy.games` | Everyone |
+| `/connect4 cancel` | Withdraw your request | `simpleeconomy.games` | Everyone |
+| `/requests mute\|unmute <type>` | Stop or allow a type of request, such as `connect4` | None | Everyone |
 | Admin shops button in `/shops` | Manage server-owned shops | `simpleeconomy.admin.shop` | Operator level 2 |
 | `/eco add\|remove\|set <player> <amount>` | Change a balance | `simpleeconomy.admin` | Operator level 2 |
 | `/eco import-legacy [--dry-run]` | Import data from 1.x | `simpleeconomy.admin.import` | Operator level 2 |
@@ -234,6 +284,28 @@ This is the complete default `config/simpleeconomy/config.json`. You can copy it
     "cooldownSeconds": 30,
     "itemPlaces": 9,
     "taxBps": 0
+  },
+  "games": {
+    "pigRace": {
+      "enabled": true,
+      "minStake": "10",
+      "maxStake": "100000",
+      "houseFeeBps": 0,
+      "joinSeconds": 40,
+      "raceSeconds": 12,
+      "announceEverySeconds": 120
+    },
+    "connectFour": {
+      "enabled": true,
+      "minStake": "10",
+      "maxStake": "100000",
+      "houseFeeBps": 0,
+      "turnSeconds": 30,
+      "warnSeconds": 10,
+      "disconnectGraceSeconds": 30,
+      "requestSeconds": 60,
+      "cooldownSeconds": 30
+    }
   }
 }
 ```
@@ -256,8 +328,8 @@ How to edit it:
 
 - **Money goes in quotes**, with a dot for decimals and no currency symbol: `"250"` or `"12.50"`. Other numbers have no quotes.
 - **`Bps` settings are percentages times 100:** `100` is 1%, `500` is 5%, `10000` is 100%.
-- **Keep every key and add no comments.** Missing keys, unknown keys and comments are errors. The one
-  exception is the whole `trade` section: a config without it uses the defaults above.
+- **Keep every key and add no comments.** Missing keys, unknown keys and comments are errors. Only the whole `trade` and
+  `games` sections may be missing, as in configs from before 2.4.0. A missing section uses the defaults above.
 - **Made a mistake?** `/simpleeconomy reload` tells you what is wrong and keeps the old settings. At server start, a broken
   config keeps the economy off until you fix it and restart. The reason is in the server log.
 
@@ -336,6 +408,32 @@ Every 7th streak day earns a grace day that covers one missed day. A player can 
 
 Configs from before 2.4.0 don't have this section and are not changed. Add it with all five keys if you want other values.
 
+**`games.pigRace`**
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Turns the pig race on or off. A race that is already open still finishes |
+| `minStake`, `maxStake` | Lowest and highest total stake of one player in a race |
+| `houseFeeBps` | Cut taken from the pot. It is never more than the losing stakes, so a winner never loses coins |
+| `joinSeconds` | Time to join after the first stake, 10 to 300 |
+| `raceSeconds` | Length of the race, 10 to 15 |
+| `announceEverySeconds` | Least time between two chat messages about a new race, 0 to 3600 |
+
+**`games.connectFour`**
+
+| Key | Meaning |
+|---|---|
+| `enabled` | Turns new games and requests on or off. Games that are already running still finish |
+| `minStake`, `maxStake` | Lowest and highest stake per player. Free games are always possible |
+| `houseFeeBps` | Cut taken from both stakes together, never more than one stake |
+| `turnSeconds` | Time per turn, 10 to 300 |
+| `warnSeconds` | The clock turns red for this many seconds at the end of a turn, 0 to `turnSeconds` |
+| `disconnectGraceSeconds` | How long the clock can stand still per game for a player who lost connection, 0 to 300 |
+| `requestSeconds` | An unanswered request ends after this time, 10 to 600 |
+| `cooldownSeconds` | Wait before asking the same player again, 0 to 3600 |
+
+A reload changes new races and games. One that is already running keeps its times.
+
 **`interest`**: weekly interest on savings
 
 | Key | Meaning |
@@ -346,7 +444,8 @@ Configs from before 2.4.0 don't have this section and are not changed. Add it wi
 | `minimumBalance` | Players whose balance dropped below this during the week get nothing |
 
 Interest is paid after each week ends (Monday 00:00 UTC), based on the player's lowest balance that week. Only players
-with a payment, shop sale, trade with coins, coinflip or other real transaction that week get it. Daily rewards and admin changes don't count.
+with a payment, shop sale, trade with coins, coinflip, game stake or other real transaction that week get it. Daily rewards and
+admin changes don't count.
 
 **`storage`**: database. The defaults suit almost every server, and changes need a restart.
 
@@ -366,33 +465,44 @@ with a payment, shop sale, trade with coins, coinflip or other real transaction 
 - **Quest rewards:** run `/eco add Steve 100` from the console or a command block. Selectors like `@p` do not work.
 - **Developers:** the [API contract](https://github.com/sennecools/SimpleEconomy/blob/master/docs/contracts.md) describes what other mods can call.
 
-## Upgrading from 2.2.0 or 2.3.0
-
-Stop the server, back up the whole world folder, replace the JAR and start again. The database format and your config stay
-the same.
-
-**Going back from 2.4.0 to 2.3.0** needs no database restore:
-
-1. Stop the server.
-2. Remove the `trade` section from `config/simpleeconomy/config.json` if it is there. 2.3.0 doesn't know it and would keep
-   the economy off. A config that 2.4.0 created always has it.
-3. Put the 2.3.0 JAR back and start the server.
-
-Finished trades stay finished. If the server stopped halfway through a trade, 2.3.0 sorts it out when each player joins.
-Traded items that still wait in `/inbox` are then marked `Handoff return` instead of `Trade`. Players who muted requests
-stay muted if you update again.
-
-## Upgrading from 2.0.0 or 2.1.0
+## Upgrading from an older 2.x
 
 Stop the server, back up the whole world folder, replace the JAR and start again. The database is updated on the first
-start and older versions cannot open it afterwards. Your config keeps working, and existing listings keep their price and
-sell 1 item per purchase. The [changelog](https://github.com/sennecools/SimpleEconomy/blob/master/CHANGELOG.md) lists what
+start and older versions cannot open it afterwards. Your config keeps working. Coming from 2.0.0 or 2.1.0, existing
+listings keep their price and sell 1 item per purchase. The [changelog](https://github.com/sennecools/SimpleEconomy/blob/master/CHANGELOG.md) lists what
 changed.
+
+### Going back from 2.4.0 to 2.3.0
+
+You often don't have to. To stop the games, set `enabled` to `false` for both under `games`. To stop trading, do the same
+under `trade`. Then run `/simpleeconomy reload`. Open races and games still finish, and open trades are cancelled.
+
+To really put 2.3.0 back, use the
+[rollback script](https://github.com/sennecools/SimpleEconomy/blob/master/scripts/rollback_games.py). It needs Python 3 and
+keeps every payment, sale and balance. **Do not restore a backup for this:** that undoes everything since the update.
+
+1. Set both games to `"enabled": false`, restart the server once with the new JAR and stop it again. This refunds every open
+   stake.
+2. Copy the whole world folder and the config to a safe place.
+3. Check first. This changes nothing:
+
+   ```sh
+   python3 rollback_games.py --database <world>/data/simpleeconomy/economy.sqlite --config <server>/config/simpleeconomy/config.json
+   ```
+4. If it says `Ready`, run the same command again with `--apply` at the end. It copies both files, then removes the game
+   tables from the database and the `trade` and `games` sections from the config, because 2.3.0 refuses both.
+   If it says `Refused`, nothing was changed and it tells you why.
+5. Put the 2.3.0 JAR back and start the server.
+
+Finished trades and games stay finished. If the server stopped halfway through a trade, 2.3.0 sorts it out when each player
+joins. Traded items that still wait in `/inbox` are then marked `Handoff return` instead of `Trade`. Players who muted
+requests stay muted if you update again. Your changes to the `trade` and `games` settings are only in the copy of the config.
 
 ### Going back to an older version
 
-This is about going back to 2.1.0 or older. If you put the old JAR back without restoring the database, the economy stays off. Nothing is damaged, but you need the
-database from before the update. There are two ways to get it. **Both lose data, so do this soon after the update.**
+This is about going back to 2.2.0 or older, or when the script above cannot be used. If you put the old JAR back without
+restoring the database, the economy stays off. Nothing is damaged, but you need the database from before the update. There
+are two ways to get it. **Both lose data, so do this soon after the update.**
 
 **Restore the whole world backup** you made before the update. This is the safe way, because items and money match again.
 Everything players did in the world since then is gone.
@@ -404,6 +514,7 @@ The file name tells you the old database format and when the copy was made, in U
 |---|---|---|
 | `economy.sqlite.v1-<yyyyMMddHHmmss>.bak` | 1 | One that supports format 1 or 2 |
 | `economy.sqlite.v2-<yyyyMMddHHmmss>.bak` | 2 | One that supports format 2 |
+| `economy.sqlite.v3-<yyyyMMddHHmmss>.bak` | 3 | One that supports format 3, such as 2.3.0 |
 
 Choose the JAR by this format, **not by its version number**. Some builds labelled 2.0.0 support only format 1, others
 support format 2, just like 2.1.0. The safest choice is the exact JAR file you ran right before the update, so keep it. A
@@ -414,11 +525,14 @@ JAR that is too old does not change the database. It keeps the economy off and l
 2. In `<world>/data/simpleeconomy/`, delete `economy.sqlite`, `economy.sqlite-wal` and `economy.sqlite-shm`. The last two
    may not be there.
 3. Copy the backup file from the time of the update and name the copy `economy.sqlite`.
-4. Put the matching JAR back and start the server.
+4. Remove the `trade` and `games` sections from `config/simpleeconomy/config.json` if they are there. Older versions refuse
+   them.
+5. Put the matching JAR back and start the server.
 
 > **Warning:** the database goes back to the moment of the update, but the world does not. Every payment, sale, daily
-> reward, coinflip and new listing since then is undone. Items bought or taken out of a shop after the update stay with
-> the player and are also back in the shop. Items put in a shop after the update are gone.
+> reward, coinflip, game and new listing since then is undone. Items bought or taken out of a shop after the update stay
+> with the player and are also back in the shop. Items put in a shop after the update are gone. Traded items stay with
+> their new owner, but the coins of the trade go back.
 
 ## Upgrading from 1.x
 

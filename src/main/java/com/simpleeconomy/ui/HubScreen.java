@@ -62,8 +62,8 @@ public final class HubScreen implements MenuView {
                 InboxScreen::open);
         link(canvas, 14, Permissions.DAILY, Items.CLOCK, "Daily Reward", "Claim and view your streak",
                 DailyScreen::open);
-        link(canvas, 16, Permissions.COINFLIP, Items.SUNFLOWER, "Coinflip", "Wager against other players",
-                CoinflipLobbyScreen::open);
+        link(canvas, 16, Permissions.GAMES, Items.SUNFLOWER, "Games", "Play against other players",
+                GamesLobbyScreen::open);
     }
 
     private static void link(MenuCanvas canvas, int slot, Permissions.Node node, Item item, String name,

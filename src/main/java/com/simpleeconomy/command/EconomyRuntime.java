@@ -4,6 +4,8 @@ import com.simpleeconomy.SimpleEconomy;
 import com.simpleeconomy.api.internal.ApiInstaller;
 import com.simpleeconomy.config.ConfigService;
 import com.simpleeconomy.economy.EconomyService;
+import com.simpleeconomy.games.Game;
+import com.simpleeconomy.games.GameRoundService;
 import com.simpleeconomy.inventory.HandoffService;
 import com.simpleeconomy.market.MarketService;
 import com.simpleeconomy.migration.LegacySavedDataImporter;
@@ -12,6 +14,7 @@ import com.simpleeconomy.rewards.DailyRewardService;
 import com.simpleeconomy.rewards.InterestService;
 import com.simpleeconomy.storage.DbExecutor;
 import com.simpleeconomy.storage.StorageException;
+import com.simpleeconomy.ui.GameSessions;
 import com.simpleeconomy.ui.ServerMenu;
 import com.simpleeconomy.ui.TradeSessions;
 import net.minecraft.server.MinecraftServer;
@@ -24,6 +27,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executor;
 
 /** Everything that lives from server start to server stop. */
@@ -47,6 +51,8 @@ public final class EconomyRuntime {
     private final SaleNotices saleNotices;
     private final ChatRequests requests;
     private final TradeSessions trades;
+    private final GameInvites gameInvites;
+    private final GameSessions games;
     private boolean stopping;
 
     private EconomyRuntime(MinecraftServer server, MainThreadExecutor mainThread, Clock clock, ConfigService config,
@@ -63,15 +69,20 @@ public final class EconomyRuntime {
         handoffs = new HandoffService(db, mainThread.nextTick(), clock, notifications::inbox);
         market = new MarketService(db, economy, handoffs, config::current, clock, notifications::market);
         market.start();
-        coinflip = new CoinflipService(db, economy, config::current, clock, new SecureRandom(), notifications::coinflip);
+        SecureRandom random = new SecureRandom();
+        coinflip = new CoinflipService(db, economy, config::current, clock, random, notifications::coinflip);
         coinflip.start();
+        GameRoundService rounds = new GameRoundService(db, economy, config::current);
+        Set<Game> closedGames = rounds.start();
         daily = new DailyRewardService(db, economy, config::current, clock);
         interest = new InterestService(db, economy, config::current, clock);
         Path worldData = server.getWorldPath(LevelResource.ROOT).resolve("data");
         legacyImporter = new LegacySavedDataImporter(db, economy, server.registryAccess(), worldData, config::current, clock);
-        // Last, because it reads the services of this runtime.
+        // Last and in this order, because these read the services of this runtime.
         requests = new ChatRequests(this);
         trades = new TradeSessions(this);
+        gameInvites = new GameInvites(this);
+        games = new GameSessions(this, rounds, closedGames, random, gameInvites);
     }
 
     public static Optional<EconomyRuntime> current() {
@@ -118,6 +129,7 @@ public final class EconomyRuntime {
         ApiInstaller.uninstall(economy);
         requests.stop();
         trades.stop();
+        games.stop();
         for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
             if (player.containerMenu instanceof ServerMenu) {
                 player.closeContainer();
@@ -207,6 +219,14 @@ public final class EconomyRuntime {
 
     public TradeSessions trades() {
         return trades;
+    }
+
+    public GameInvites gameInvites() {
+        return gameInvites;
+    }
+
+    public GameSessions games() {
+        return games;
     }
 
     public CoinflipService coinflip() {

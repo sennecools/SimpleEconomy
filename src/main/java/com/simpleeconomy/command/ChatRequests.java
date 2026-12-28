@@ -22,6 +22,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /** Requests between two players and every chat line about them; server thread only. */
@@ -45,26 +46,47 @@ public final class ChatRequests {
         types.put(type.id(), type);
     }
 
+    /** What the sender reads instead of the general lines. */
+    record SenderLines(Component sent, Function<ChatRequest, Component> alreadyOpen) {
+    }
+
     /** Sends the request and tells both players what happened. */
     public SendResult send(String type, ServerPlayer sender, ServerPlayer target, String terms, String phrase) {
-        SendResult result = service.send(type, sender.getUUID(), target.getUUID(), terms, phrase);
         String name = target.getScoreboardName();
+        return send(type, sender, target, terms, phrase, new SenderLines(
+                Component.literal("Request sent to " + name + "."),
+                open -> Component.literal("You already sent " + name + " a request. Wait for an answer.")));
+    }
+
+    SendResult send(String type, ServerPlayer sender, ServerPlayer target, String terms, String phrase,
+            SenderLines lines) {
+        SendResult result = service.send(type, sender.getUUID(), target.getUUID(), terms, phrase);
         switch (result.status()) {
             case SENT -> {
                 Feedback.info(target, line(result.request().orElseThrow()));
-                Feedback.success(sender, Component.literal("Request sent to " + name + "."));
+                Feedback.success(sender, lines.sent());
             }
             case MATCHED -> answered(sender, result.answer().orElseThrow());
             case REVERSE_OPEN -> Feedback.info(sender, line(result.request().orElseThrow()));
-            case ALREADY_OPEN -> error(sender, "You already sent " + name + " a request. Wait for an answer.");
-            case DISABLED -> error(sender, "These requests are turned off.");
-            case SELF -> error(sender, "You cannot send yourself a request.");
-            case OFFLINE -> error(sender, name + " is not online.");
-            case NOT_TAKING -> error(sender, name + " is not taking requests right now.");
-            case COOLDOWN -> error(sender, "Wait " + seconds(result.retryAfter()) + " before you ask " + name + " again.");
-            case TOO_MANY -> error(sender, "You have too many open requests. Wait for an answer first.");
+            case ALREADY_OPEN -> Feedback.error(sender, lines.alreadyOpen().apply(result.request().orElseThrow()));
+            case DISABLED, SELF, OFFLINE, NOT_TAKING, COOLDOWN, TOO_MANY ->
+                    error(sender, refusal(result, target.getScoreboardName()));
         }
         return result;
+    }
+
+    /** Why nothing was sent, when no other request is in the way. */
+    static String refusal(SendResult result, String target) {
+        return switch (result.status()) {
+            case DISABLED -> "These requests are turned off.";
+            case SELF -> "You cannot send yourself a request.";
+            case OFFLINE -> target + " is not online.";
+            case NOT_TAKING -> target + " is not taking requests right now.";
+            case COOLDOWN -> "Wait " + seconds(result.retryAfter()) + " before you ask " + target + " again.";
+            case TOO_MANY -> "You have too many open requests. Wait for an answer first.";
+            case SENT, MATCHED, REVERSE_OPEN, ALREADY_OPEN ->
+                    throw new IllegalArgumentException("Not refused: " + result.status());
+        };
     }
 
     public AnswerResult accept(UUID requestId, ServerPlayer actor) {

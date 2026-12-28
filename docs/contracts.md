@@ -11,7 +11,8 @@ signature, table or column only through the contracts owner. Section numbers are
 - **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `net.fabricmc.*`, `com.mojang.*` imports are allowed **only** in
   `com.simpleeconomy.ui`, `com.simpleeconomy.command`, `com.simpleeconomy.migration` and
   `com.simpleeconomy.SimpleEconomy`. Every other package (`api`, `core`, `config`, `storage`, `economy`,
-  `rewards`, `market`, `inventory`, `request`, `trade`) is plain Java 21 plus `java.sql`, `com.google.gson` and `org.slf4j` only,
+  `rewards`, `market`, `inventory`, `request`, `trade`, `games`) is plain Java 21 plus `java.sql`, `com.google.gson` and
+  `org.slf4j` only,
   and is unit-tested without Minecraft. sqlite-jdbc ships as `META-INF/embedded/sqlite-jdbc.jar`, never jarJar or
   `include`, and is reached only through `storage.SqliteDriver`'s isolated class loader: main code never imports
   `org.sqlite`, so other mods exporting `org.sqlite` cannot clash with it.
@@ -44,14 +45,17 @@ signature, table or column only through the contracts owner. Section numbers are
 | `inventory/**` | inventory | no |
 | `request/**` | requests | no |
 | `trade/**` | trade | no |
+| `games/**` | games | no |
 | `ui/Inventory*.java` (MC adapter for `inventory`) | inventory | yes |
 | `migration/**` (replaces planned `legacy`) | legacy | yes |
 | `ui/ServerMenu, AnvilInputMenu, Icons, Feedback` | menus | yes |
 | `ui/Market*, Shop*, Inbox*` | shopui | yes |
 | `ui/Hub*, Daily*, Coinflip*` | hub | yes |
 | `ui/Trade*`, `command/TradeCommands` | trade | yes |
+| `ui/Game*, Race*, Four*, LiveGamesHost` | games | yes |
 | `command/**` incl. `command/EconomyRuntime.java`, `SimpleEconomy.java` | commands | yes |
 | `command/ChatRequests, RequestCommands, RequestMutes` | requests | yes |
+| `command/GameCommands, GameInvites` | games | yes |
 
 `core/EconomyRuntime.java` from the plan moves to `command/EconomyRuntime.java` because it holds `MinecraftServer`.
 
@@ -77,7 +81,7 @@ public record TransactionResult(Status status, Optional<UUID> transactionId, Tra
 public enum TransactionType { DEPOSIT, WITHDRAW, TRANSFER, STARTING_GRANT, ADMIN_ADD, ADMIN_REMOVE, ADMIN_SET,
     DAILY_REWARD, INTEREST, COINFLIP_ESCROW, COINFLIP_PAYOUT, COINFLIP_REFUND, MARKET_PURCHASE, MARKET_BUYBACK,
     BUY_ORDER_ESCROW, BUY_ORDER_FILL, BUY_ORDER_REFUND, SHOP_SLOT_PURCHASE, SHOP_FEATURE_PURCHASE, LEGACY_IMPORT,
-    TRADE }                                              // 2.4.0
+    TRADE, GAME_ESCROW, GAME_PAYOUT, GAME_REFUND }       // last four since 2.4.0
 public final class api.internal.ApiInstaller { install(impl); boolean uninstall(impl); SimpleEconomyAPI current(); } // SimpleEconomy-internal
 ```
 
@@ -131,7 +135,7 @@ are integer seconds. A v1 file (no `configVersion`) is migrated: copied to `conf
 ```java
 public record EconomyConfig(int configVersion, Money.Currency currency, AccountSettings accounts, MarketSettings market,
         DailySettings daily, CoinflipSettings coinflip, InterestSettings interest, StorageSettings storage,
-        TradeSettings trade) {
+        TradeSettings trade, GamesSettings games) {
     public static final int CURRENT_VERSION = 2;
     public static EconomyConfig defaults();
 }
@@ -146,6 +150,13 @@ public record InterestSettings(boolean enabled, int rateBps, long maxPayout, lon
 public record StorageSettings(int writerQueueCapacity, int readerQueueCapacity, int busyTimeoutMillis,
         long slowOperationWarnMillis, int shutdownTimeoutSeconds, int backupsToKeep)
 public record TradeSettings(boolean enabled, int requestSeconds, int cooldownSeconds, int itemPlaces, int taxBps)
+public record GamesSettings(PigRace pigRace, ConnectFour connectFour) {
+    public static GamesSettings defaults(Money money);                    // money of the file: stakes follow its decimals
+    public record PigRace(boolean enabled, long minStake, long maxStake, int houseFeeBps,
+            int joinSeconds, int raceSeconds, int announceEverySeconds)
+    public record ConnectFour(boolean enabled, long minStake, long maxStake, int houseFeeBps, int turnSeconds,
+            int warnSeconds, int disconnectGraceSeconds, int requestSeconds, int cooldownSeconds)
+}
 
 public final class ConfigService {
     public static ConfigService load(Path file) throws ConfigException;   // creates defaults if missing; invalid file throws
@@ -168,15 +179,22 @@ buyback; `maxListingStock` counts items and also caps the items of one purchase 
 Defaults: currency `DEFAULT_CURRENCY`; accounts `100`, `1000000000`, `0.01`, 10, 10; market 500 bps, 9 base, 18 extra,
 `1000`, `500`, 86 400 s, 7, `1000000`, 100 000, 32, true, 5; daily `UTC`, `[100,150,200,250,300,350,400]`,
 `{7: 500, 14: 1500, 28: 5000}`, true, true; coinflip true, `10`, `100000`, 0 bps, 120 s, 3, 60 ticks; interest true, 100 bps, `250`, `0`;
-storage 1024, 256, 5000 ms, 250 ms, 15 s, 5; trade true, 60 s, 30 s, 9, 0 bps.
+storage 1024, 256, 5000 ms, 250 ms, 15 s, 5; trade true, 60 s, 30 s, 9, 0 bps;
+`games.pigRace` true, `10`, `100000`, 0 bps, 40 s, 12 s, 120 s;
+`games.connectFour` true, `10`, `100000`, 0 bps, 30 s, 10 s, 30 s, 60 s, 30 s.
 
-`trade` (2.4.0) is optional as a whole: a file without it loads with the defaults and is not rewritten. If it is there, all
-five keys are required. `configVersion` stays 2. A new or v1-migrated file contains it, and 2.3.0 and older refuse it as an
-unknown key (§10.8). `EconomyConfig` has no constructor without `trade`, so no caller can reset it by accident.
+`trade` and `games` (2.4.0) are each optional as a whole: a file without them loads with the defaults and is not rewritten. If
+`trade` is there, all five keys are required; if `games` is there, both parts and all their keys are. `configVersion` stays 2.
+A new or v1-migrated file contains both, and 2.3.0 and older refuse them as unknown keys; the rollback script removes them
+(§6.1). `EconomyConfig` has no constructor without them, so no caller can reset them by accident.
+
+Limits of `games`: `joinSeconds` 10..300, `raceSeconds` 10..15, `announceEverySeconds` 0..3600, `turnSeconds` 10..300,
+`warnSeconds` 0..`turnSeconds`, `disconnectGraceSeconds` 0..300, `requestSeconds` 10..600, `cooldownSeconds` 0..3600.
 
 Hot reload (`/simpleeconomy reload`): `currency.decimals` change is rejected (error, must match DB `meta.currency_decimals`);
 `storage.*` changes are kept in the file and listed in `restartRequired`; everything else applies immediately.
-Services read `Supplier<EconomyConfig>` (= `configService::current`) per operation, never cache it.
+Services read `Supplier<EconomyConfig>` (= `configService::current`) per operation, never cache it. A running race or Connect
+four game keeps the times it started with. Switching a game off refuses new rounds and requests; open rounds finish.
 
 ## 5. Storage — `com.simpleeconomy.storage` (db lane)
 
@@ -443,9 +461,10 @@ Invariants checked by `economy.LedgerVerifier` (startup runs 1 and 4; tests run 
 1. `SUM(accounts.balance) = 0` (MINT holds minus the money supply).
 2. Every `ledger_tx` has entries with `SUM(delta) = 0` (zero-entry tx allowed only for `ADMIN_SET` no-op).
 3. Every account `balance` = its latest `balance_after` (0 if none).
-4. ESCROW balance = `SUM(stake)` of `OPEN` coinflips + `SUM(escrow_remaining)` of `OPEN` buy orders.
+4. ESCROW balance = `SUM(stake)` of `OPEN` coinflips + `SUM(escrow_remaining)` of `OPEN` buy orders + `SUM(stake)` of
+   `HELD` game seats. A `HELD` seat in a `SETTLED` or `REFUNDED` round is a problem too.
 
-### 6.1 Later migrations (`Migrations.ALL[1..2]`)
+### 6.1 Later migrations (`Migrations.ALL[1..3]`)
 
 Released migrations never change; a new one is appended. The V1 block above already shows `daily_rewards.grace_days`,
 which V2 adds.
@@ -466,15 +485,64 @@ CREATE TABLE sale_notices (
   last_at INTEGER NOT NULL,
   PRIMARY KEY (seller_id, listing_id, buyer_id)
 ) STRICT, WITHOUT ROWID;
+
+-- V4, "game rounds and seats"
+CREATE TABLE game_rounds (
+  round_id TEXT PRIMARY KEY CHECK (length(round_id) = 36),
+  game TEXT NOT NULL CHECK (game IN ('PIG_RACE','CONNECT_FOUR')),
+  state TEXT NOT NULL CHECK (state IN ('OPEN','RUNNING','SETTLED','REFUNDED')),
+  fee_bps INTEGER NOT NULL CHECK (fee_bps BETWEEN 0 AND 10000),
+  fee INTEGER NOT NULL DEFAULT 0 CHECK (fee >= 0),
+  result INTEGER,
+  end_reason TEXT,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  CHECK ((state IN ('OPEN','RUNNING')) = (resolved_at IS NULL)),
+  CHECK (state <> 'SETTLED' OR result IS NOT NULL)
+) STRICT;
+CREATE INDEX game_rounds_state ON game_rounds(state);
+CREATE UNIQUE INDEX game_one_race ON game_rounds(game)
+  WHERE game = 'PIG_RACE' AND state IN ('OPEN','RUNNING');
+
+CREATE TABLE game_seats (
+  round_id TEXT NOT NULL REFERENCES game_rounds(round_id),
+  account_id TEXT NOT NULL REFERENCES accounts(account_id),
+  seat_no INTEGER NOT NULL CHECK (seat_no >= 1),
+  choice INTEGER NOT NULL,
+  stake INTEGER NOT NULL CHECK (stake > 0),
+  state TEXT NOT NULL CHECK (state IN ('HELD','PAID','LOST','REFUNDED')),
+  payout INTEGER NOT NULL DEFAULT 0 CHECK (payout >= 0),
+  moves INTEGER NOT NULL CHECK (moves >= 1),
+  reason TEXT,
+  told INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0,1)),
+  PRIMARY KEY (round_id, account_id),
+  UNIQUE (round_id, seat_no),
+  CHECK ((state = 'HELD') = (reason IS NULL))
+) STRICT;
+CREATE INDEX game_seats_held ON game_seats(state, account_id);
 ```
 - `listings.unit_price` keeps its name and is now the **price of one purchase** of `bundle_size` items. Existing and
   legacy-imported (§9) listings get size 1, so their price does not change. `stock`, `total_sold` and
   `buyback_unit_price` stay per item, and so does everything in `buy_orders`.
-- A database at version 1 or 2 goes to 3 in one start, after the backup `economy.sqlite.v<1|2>-<timestamp>.bak` (§5.2).
-- Rollback: a jar without V3 refuses the database and the economy stays off. Stop the server, put back a backup that jar
+- V4 stores only rounds with a stake; a free Connect four game has no row. `choice` and `result` are the pig 1..4 or the
+  Connect four seat 1..2. `moves` counts every stake, top-up and take-back of a seat and is part of its ledger keys (§14).
+  `reason` and `end_reason` are `EndReason` names. `told = 0` means the player still has to hear the result.
+- An older database goes to version 4 in one start, after the backup `economy.sqlite.v<1|2|3>-<timestamp>.bak` (§5.2).
+- Rollback of V4: a jar without V4 refuses the database. The normal way back is to keep the jar and set both games to
+  `enabled: false`; recovery still refunds open rounds. To really go back to a schema 3 jar:
+  1. Start the new jar once with both games off, so that no seat is `HELD`, and stop the server.
+  2. Run `scripts/rollback_games.py --database <economy.sqlite> --config <config.json>`, then again with `--apply`. It refuses
+     when the database is in use, a seat is `HELD`, a round is unfinished or the ledger does not add up. Otherwise it copies
+     both files, drops `game_seats` and `game_rounds`, deletes version 4 from `schema_migrations` and removes the
+     top-level keys `games` and `trade` from the config, because 2.3.0 refuses both. Exit 0: ready, done or nothing to do; exit 1: refused, database and config unchanged. It is safe to run again.
+  3. Put the old jar back. No key has to be removed by hand.
+
+  Ledger rows with `TRADE` and `GAME_*` types stay and are readable in an older jar. Never restore the `v3` backup for this: that undoes
+  every later payment.
+- Rollback of V3: a jar without V3 refuses the database and the economy stays off. Stop the server, put back a backup that jar
   can open and remove `-wal`/`-shm`. Every later economy change is lost; there is no downgrade conversion.
-- 2.4.0 adds no migration and no new `InboxSource`, `HandoffState` or `HandoffDirection` value, so 2.3.0 can still read
-  everything (§10.8). An unknown `InboxSource` would make a whole inbox unreadable for an older jar.
+- V4 is the only migration of 2.4.0. Trade adds none, and 2.4.0 has no new `InboxSource`, `HandoffState` or `HandoffDirection` value, so 2.3.0 can read
+  everything after the rollback of V4 below (§10.8). An unknown `InboxSource` would make a whole inbox unreadable for an older jar.
 
 ## 7. Accounts and ledger — `com.simpleeconomy.economy` (economy lane)
 
@@ -482,7 +550,7 @@ CREATE TABLE sale_notices (
 public final class SystemAccounts {
     public static final UUID MINT   = UUID.fromString("00000000-0000-0000-0000-000000000001");  // may go negative
     public static final UUID SINK   = UUID.fromString("00000000-0000-0000-0000-000000000002");  // taxes, fees, purchases from admin shops
-    public static final UUID ESCROW = UUID.fromString("00000000-0000-0000-0000-000000000003");  // coinflip stakes, buy orders
+    public static final UUID ESCROW = UUID.fromString("00000000-0000-0000-0000-000000000003");  // coinflip and game stakes, buy orders
     public static boolean isSystem(UUID id);
 }
 public final class EconomyService implements SimpleEconomyAPI {
@@ -529,7 +597,7 @@ public sealed interface PostResult {
   `type + "\n" + sorted("<account>:<delta>\n")`.
 - Debit of a missing account → `Rejected(ACCOUNT_NOT_FOUND)`; credit auto-creates a PLAYER account (`name NULL`).
 - Player result < 0 → `INSUFFICIENT_FUNDS`; player credit making balance > `maxBalance` → `LIMIT_EXCEEDED`, except
-  `COINFLIP_PAYOUT`, `COINFLIP_REFUND`, `BUY_ORDER_REFUND` whose only debit is ESCROW (escrowed money always returns);
+  `COINFLIP_PAYOUT`, `COINFLIP_REFUND`, `BUY_ORDER_REFUND`, `GAME_PAYOUT`, `GAME_REFUND` whose only debit is ESCROW (escrowed money always returns);
   debits from a balance above `maxBalance` are allowed;
   ESCROW/SINK < 0 → `IllegalStateException` (bug). Overflow → `LIMIT_EXCEEDED`.
 - A rejection writes nothing. On commit it inserts `ledger_tx`, `ledger_entry` rows, updates `accounts.balance/updated_at`,
@@ -793,9 +861,10 @@ Recovery is the `recover` of §10.5, for each player separately; one may log in 
 
 One side can never be paid without the other: B is one transaction, and both player files are on disk before it.
 
-**Old jar.** 2.3.0 recovers every row of this table: journals, markers, inbox rows and schema are the old format. No
-database restore. One manual step: remove `trade` from `config.json` if it is there, or the economy stays off (§4). Received
-items show `From: Handoff return` there, and `request_mute:` rows are ignored and kept.
+**Old jar.** 2.3.0 recovers every row of this table: journals, markers and inbox rows are the old format. No database
+restore. Run `scripts/rollback_games.py` first (§6.1): it undoes schema version 4 and removes `trade` and `games` from
+`config.json`, or the economy stays off (§4). Received items show `From: Handoff return` there, and `request_mute:`
+rows are ignored and kept.
 
 **Not covered**, the same as for the market and vanilla:
 - World and player files are saved at different times. After a crash an older chest can still hold an item that its owner
@@ -986,6 +1055,8 @@ open view, then `redraw`.
 | `HubScreen` | `open(ServerPlayer)` — `/menu`, `/economy` | hub |
 | `DailyScreen` | `open(ServerPlayer)` — `/daily` | hub |
 | `CoinflipLobbyScreen` | `open(ServerPlayer)` — `/coinflip` | hub |
+| `GamesLobbyScreen` | `open(ServerPlayer)` — `/games`, hub slot 16 | games |
+| `FourInviteScreen` | `open(ServerPlayer)` — `/connect4` without a running game | games |
 | `CoinflipAnimator` | `play(MinecraftServer, CoinflipChallenge)`, `tick(MinecraftServer)` | hub |
 | `MarketScreen` | `open(ServerPlayer)` — `/shops`; `openShop(ServerPlayer, UUID shopId)` — `/shop <player>` | shopui |
 | `ShopManageScreen` | `open(ServerPlayer)` — `/shop` | shopui |
@@ -1000,7 +1071,7 @@ buyback, buy orders, inbox claim single/all. Each confirm screen creates one `re
 and slots of the listing menus: §12.5.
 
 ### 12.4 Hub, daily, coinflip
-Hub links all screens. Daily shows the cycle calendar from `DailySettings` + `DailyStatus`. Coinflip lobby lists
+Hub links all screens; slot 16 is `Games` (§16.4), which leads to the Coinflip lobby. Daily shows the cycle calendar from `DailySettings` + `DailyStatus`. Coinflip lobby lists
 `openChallenges()`; `CoinflipAnimator.play` is invoked from `CoinflipEvent.Settled` only, animates over
 `animationTicks` on the server tick, then shows the already-settled result with chat (clickable rematch) and ActionBar.
 
@@ -1157,9 +1228,11 @@ public final class EconomyRuntime {
     public LegacySavedDataImporter legacyImporter();
     public ChatRequests requests();                      // §13.5
     public TradeSessions trades();                       // §13.6
+    public GameInvites gameInvites();                    // §16.3
+    public GameSessions games();                         // §16.2
 }
 public final class Permissions {
-    public static final Node USE, PAY, BALANCE_OTHERS, SHOP, TRADE, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
+    public static final Node USE, PAY, BALANCE_OTHERS, SHOP, TRADE, COINFLIP, GAMES, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
     public static final class Node {}                    // opaque
     public static boolean check(ServerPlayer player, Node node);
 }
@@ -1171,8 +1244,9 @@ Fabric: vanilla operator levels only; no permission nodes and no permissions-mod
 ### 13.2 Startup (NeoForge `ServerStartingEvent`, Fabric `SERVER_STARTED`), fail closed
 1. `ConfigService.load(<server dir>/config/simpleeconomy/config.json)`
 2. `DbExecutor.open(server.getWorldPath(LevelResource.ROOT).resolve("data/simpleeconomy/economy.sqlite"), cfg.storage(), mainThread, Clock.systemUTC())`
-3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`, then `new ChatRequests(runtime)`, which loads the mutes,
-   and last `new TradeSessions(runtime)`, which registers the request type `trade`
+3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`, `GameRoundService.start()` (refunds every unfinished
+   round, also when both games are off), then `new ChatRequests(runtime)`, which loads the mutes. After it `TradeSessions`
+   (registers the request type `trade`), `GameInvites` (registers `connect4`) and last `GameSessions`
 4. `interest.payCompletedWeek()` (async), then `ApiInstaller.install(economy)`.
 
 Any exception: log ERROR, close what opened, no runtime. Commands still register and reply "Economy unavailable".
@@ -1182,14 +1256,14 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
   (game-facing callbacks must check `player.hasDisconnected()`).
 - Events below are named NeoForge / Fabric.
 - `PlayerLoggedInEvent` / `ServerPlayConnectionEvents.JOIN`: `economy.ensureAccount(id, name)` →
-  `handoffs.recover(InventoryPort.of(player))` → inbox notice.
+  `handoffs.recover(InventoryPort.of(player))` → inbox notice. `games.joined` runs on its own chain after `ensureAccount`.
 - `PlayerEvent.Clone` (NeoForge only): `InventoryEvents.onClone`.
 - `ServerTickEvent.Post` / `END_SERVER_TICK`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
   the daily reminder 40 ticks after a join, when `shouldRemind` and the player has `DAILY`;
-  `interest.payCompletedWeek()` every 6000 ticks; `requests.tick()` and `trades.tick()` every tick.
-- `PlayerLoggedOutEvent` / `ServerPlayConnectionEvents.DISCONNECT`: on the main thread, `daily.disconnected` and
-  `requests.disconnected`, both skipped when a quick rejoin already put a new player object in place. `trades.disconnected`
-  always runs and compares the player object, so a quick rejoin still ends the trade of the old connection.
+  `interest.payCompletedWeek()` every 6000 ticks; `requests.tick()`, `trades.tick()` and `games.tick()` every tick.
+- `PlayerLoggedOutEvent` / `ServerPlayConnectionEvents.DISCONNECT`: on the main thread, `daily.disconnected`,
+  `requests.disconnected` and `games.left`, all skipped when a quick rejoin already put a new player object in place.
+  `trades.disconnected` always runs and compares the player object, so a quick rejoin still ends the trade of the old connection.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
 - Sale notices (§11) have one path, claim then chat. `MarketEvent.Sale` only marks an online seller as due: now, or 5
   seconds after their last sale message. A join marks them due after 40 ticks. The server tick claims and sends; if the
@@ -1198,20 +1272,21 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
     possible, never more than 3 lines and `and 4 more sales: +120 coins`.
   - After a join, exactly one message for everything: `While you were away: 12 sales, 340 items, +1,250 coins`.
   - Counts are items, coins are after tax.
-- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, `requests.stop()`, `trades.stop()`, close open `ServerMenu`s, stop accepting new UI actions.
+- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, `requests.stop()`, `trades.stop()`,
+  `games.stop()`, close open `ServerMenu`s, stop accepting new UI actions.
 - `ServerStoppedEvent` / `SERVER_STOPPED`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
 
 ### 13.4 Commands
 `/menu`, `/economy`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,
 `/inbox`, `/daily`, `/coinflip [<amount> [heads|tails] [player]] | accept <id> | cancel <id>`,
 `/trade <player> | accept <player> | decline <player> | open | cancel`,
+`/games`, `/race [<pig> <amount> | leave]`, `/connect4 [<player> [stake] | accept <player> | decline <player> | cancel]`,
 `/requests accept|decline <id>`, `/requests mute|unmute <type>`,
 `/eco add|remove|set <player> <amount>`, `/eco import-legacy [--dry-run]`, `/simpleeconomy reload`. Amounts parse with
 `Money.parse`; offline players resolve through `EconomyCache.byName`. Each command execution uses a fresh `requestId`.
 
 ### 13.5 Chat requests — `com.simpleeconomy.request` (requests lane, no MC types)
-One player asks another in chat and nothing opens until the other accepts. The only type is
-`trade` (§13.6).
+One player asks another in chat and nothing opens until the other accepts. The types are `trade` (§13.6) and `connect4` (§16.3).
 ```java
 public record RequestType(String id, String noticeKind, Supplier<RequestLimits> limits, boolean autoMatch)
     public RequestType(String id, String noticeKind, Supplier<RequestLimits> limits);          // autoMatch = false
@@ -1259,6 +1334,8 @@ public final class ChatRequestService {
   with the request id, so an old line never accepts a newer request.
 - Mutes are `meta` rows `request_mute:<uuid>:<kind>`, loaded at start and written async. Where Better-UI knows the kind,
   it owns the switch and there is no own row. `NoticePreferences.notices` includes the kinds of registered types.
+- `coinflip.invite` uses the same mutes although it is not a request type, so it also works without Better-UI. It has no
+  `/requests mute` name; the switch in the games lobby sets it (§16.3).
 
 ### 13.6 Trade — `com.simpleeconomy.trade` (rules, no MC types) and `ui.TradeSessions` (trade lane)
 Request type `trade`, notice kind `trade.request`, terms empty, phrase `wants to trade with you.`, `autoMatch` off.
@@ -1306,6 +1383,9 @@ server log line per finished trade with both UUIDs, items, coins and tax. A trad
 | INTEREST | `interest:<player>:<yyyy-Www>` |
 | COINFLIP_ESCROW | `coinflip:<id>:escrow:creator`, `coinflip:<id>:escrow:acceptor` |
 | COINFLIP_PAYOUT / REFUND | `coinflip:<id>:payout`, `coinflip:<id>:refund` |
+| GAME_ESCROW (stake, top-up) | `game:<round>:<account>:stake:<moves>` |
+| GAME_REFUND | one seat `game:<round>:<account>:refund:<moves>`, whole round `game:<round>:refund` |
+| GAME_PAYOUT | `game:<round>:payout` |
 | MARKET_PURCHASE | `market:purchase:<requestId>` |
 | MARKET_BUYBACK | `market:buyback:<handoffId>` |
 | BUY_ORDER_ESCROW / FILL / REFUND | `order:<orderId>:escrow`, `order:<orderId>:fill:<handoffId>`, `order:<orderId>:refund` |
@@ -1317,3 +1397,107 @@ server log line per finished trade with both UUIDs, items, coins and tax. A trad
 Pure lanes test against a real SQLite file in a JUnit `@TempDir` with `DbExecutor.open(..., Runnable::run,
 Clock.fixed(...))`, assert `LedgerVerifier.verify` is empty after every scenario, and use a fake `PlayerInventoryPort`
 that can "crash" between steps (drop in-memory state, keep the last persisted state) for handoff tests.
+
+## 16. Games — `com.simpleeconomy.games` (games lane)
+
+### 16.1 Rounds (no MC types)
+```java
+public final class GameRoundService {
+    public GameRoundService(DbExecutor db, EconomyService economy, Supplier<EconomyConfig> config);
+    public Set<Game> start();                            // blocking, never throws; returns the games that stay closed
+    public CompletableFuture<RoundResult> raceEnter(UUID player, RaceTarget target, int pig, long amount);
+    public CompletableFuture<RoundResult> raceLeave(UUID player, UUID round, EndReason reason);      // TOOK_BACK or LEFT
+    public CompletableFuture<RoundResult> raceLock(UUID round);
+    public CompletableFuture<RoundResult> raceSettle(UUID round, int winner);
+    public CompletableFuture<RoundResult> raceRefund(UUID round, EndReason reason);
+    public CompletableFuture<RoundResult> fourStart(UUID newRound, UUID first, UUID second, long stake);
+    public CompletableFuture<RoundResult> fourSettle(UUID round, OptionalInt winnerSeat, EndReason reason);
+    public CompletableFuture<RoundResult> fourRefund(UUID round, EndReason reason);
+    public CompletableFuture<RoundResult> read(UUID round);
+    public CompletableFuture<List<Untold>> untold(UUID player);                                      // newest first, at most 3
+    public CompletableFuture<Void> markTold(UUID round, UUID player);
+}
+public enum Game { PIG_RACE, CONNECT_FOUR }
+public enum RoundState { OPEN, RUNNING, SETTLED, REFUNDED }
+public enum SeatState { HELD, PAID, LOST, REFUNDED }
+public enum EndReason { FINISHED, TOO_FEW_PIGS, NOBODY_BACKED_WINNER, DRAW, GAVE_UP, OUT_OF_TIME, TOOK_BACK, LEFT,
+    EVERYONE_LEFT, NOT_SAVED, RESTART }
+```
+- Pigs are 1..4 (Truffle, Biscuit, Hamlet, Turbo) and seats 1..2, in Java, in the database and in the item tags.
+- A round, its seats and its ledger post change in one transaction. Stakes go player→ESCROW, payouts and refunds
+  ESCROW→player, a fee ESCROW→SINK. Nothing posts from MINT.
+- Results never fail as a future: storage errors become `BUSY`, `UNAVAILABLE` or `FAILED`. `FAILED` does not prove that
+  nothing was saved, so callers repeat a safe write or `read` the round. Lock, settle and refund return the stored round
+  when it was already further. `untold` and `markTold` futures can fail.
+- Race payout: `fee = min(floor(pot * feeBps / 10000), pot - winning stakes)`, then `floor((pot - fee) * stake / winning
+  stakes)` each. Units left over go to the largest remainders, equal ones in entry order. Connect four: both stakes minus
+  `floor(2 * stake * feeBps / 10000)`, at most one stake.
+- One race at a time, at most 100 backers, one pig per player. `minStake` and `maxStake` count for the player's total.
+
+**Refunds** are always the full stake, without a fee:
+
+| When | Reason |
+|---|---|
+| Player takes the stake back, or leaves the server, before the lock | `TOOK_BACK`, `LEFT` |
+| Fewer than two different pigs backed at the lock | `TOO_FEW_PIGS` |
+| Nobody backed the winner | `NOBODY_BACKED_WINNER`, the winner stays in `result` |
+| Full Connect four board without a line | `DRAW` |
+| A result could not be saved | `NOT_SAVED` |
+| Round still `OPEN` or `RUNNING` at the next start | `RESTART` |
+
+- After the lock, leaving changes nothing in a race. In Connect four, giving up or running out of time loses the stake.
+- `start()` tries each refund at most 3 times. A game with a round that cannot be refunded stays closed until a later start;
+  its stakes stay in ESCROW as `HELD` seats, so the ledger check still matches.
+
+### 16.2 Sessions
+- `ui.GameSessions` (`EconomyRuntime.games()`) owns the running race and all Connect four games and is the only caller of
+  `GameRoundService`. Server thread only. It stores UUIDs, never a `ServerPlayer`. Closing a menu never ends a game.
+- The race winner is drawn after the lock and is independent of the course. It appears in packets, balance and logs only
+  after the settle has committed. The last course frame shows no winner.
+
+### 16.3 Requests and invites
+- Request type `connect4`, notice kind `games.invite`, no `autoMatch`; expiry and cooldown come from
+  `games.connectFour`. `terms` is `stake=<smallest coin units>`, `stake=0` for a free game. No coins move before Accept.
+- The chat line about a new race uses `games.invite` too, so `/requests mute connect4` stops both.
+- `NoticePreferences.setGameInvites` is the lobby switch. It sets `games.invite` and `coinflip.invite` together;
+  `wantsGameInvites` is true only when both are on. If one cannot be changed, the menu shows what is really set.
+
+### 16.4 Game menus on the wire (shared with Better-UI)
+Four 6-row chests with fixed titles: `Games`, `Play Connect four`, `Pig race`, `Connect four`. They are complete without
+Better-UI. Items that carry meaning have one compound `simpleeconomy_game` in `minecraft:custom_data`. Better-UI finds items
+by tag. The server never reads a tag back; a click counts by slot, as in any menu.
+
+| Menu | Info item | Clock item |
+|---|---|---|
+| `Games` | 4 | none, the info item has the race time |
+| `Play Connect four` | 4 | none |
+| `Pig race` | 36, in every phase | 44, also in DONE; absent in HALTED |
+| `Connect four` | 8, the viewer's own head | 18 (opponent) or 26 (viewer), the side whose turn it is; only in PLAYING |
+
+Every info tag includes the integer `decimals` from the currency settings. Amounts are in the smallest unit. For example, 10000 with two decimals means 100 coins.
+
+| Tag on | Fields |
+|---|---|
+| Info, `Games` | `v:1`, `game:lobby`, `invites`, `racePhase`, `raceTicks`, `playing` |
+| Info, `Play Connect four` | `v:1`, `game:picker`, `target` (`id`, `name`), `stake` (0 is free), `page` (from 0), `pages` |
+| Info, `Pig race` | `v:1`, `game:race`, `phase`, `round`, `pot`, `you` (pig), `stake`, `would`; in DONE `won` and `result` instead of `would` |
+| Info, `Connect four` | `v:1`, `game:connect4`, `phase`, `round`, `you` (colour), with a stake also `pot`, `stake`, `would` or `won`; in DONE `result` |
+| Clock | `ticks`, `of`; race also `pos`, four numbers 0..1000 of this frame; Connect four also `grace` while that player is offline |
+| Pig | `pig`, `total`, `count`, `top` (at most 3: `id`, `name`, `stake`, in DONE `payout`), `would`; in DONE `rank` |
+| Board cell | `col` 0..6, `row` 0..5 from the top, `piece`, `last`, `win` |
+| Player head, board | `id`, `name`, `piece`, `turn`; never `ticks` or `grace` |
+| Player head, choice | `id`, `name`, `picked`, `busy` |
+| Anything clickable | `act` |
+
+| Menu | `act` |
+|---|---|
+| `Games` | `coinflip`, `race`, `connect4`, `invites`, `back` |
+| `Play Connect four` | `player:<uuid>`, `free`, `stake:<amount>`, `other`, `prev`, `next`, `send`, `back` |
+| `Pig race` | `pick:<1-4>`, `stake:<amount>`, `other`, `enter`, `leave`, `new`, `back` |
+| `Connect four` | `drop:<0-6>`, `giveup`, `rematch`, `back` |
+
+- Amounts are in the smallest coin unit. A field that does not apply is absent, and an item without a use now has no `act`.
+- `pos` is only on the clock, so a frame sends one small item. In DONE the winner is at 1000; no 1000 when the race was not
+  finished, four times 0 when it never ran.
+- `rank`, `won`, `result` and `payout` exist only after the commit.
+- A changed meaning needs a new `v`; new fields do not.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the database and config for a SimpleEconomy jar without games (database schema 3).
+"""Prepare the database and config for a SimpleEconomy jar without games and trade, such as 2.3.0 (database schema 3).
 
   rollback_games.py --database <world>/data/simpleeconomy/economy.sqlite \\
                     --config <server>/config/simpleeconomy/config.json [--apply]
@@ -21,6 +21,7 @@ from pathlib import Path
 GAMES_VERSION = 4
 GAMES_MIGRATION = "game rounds and seats"
 GAME_TABLES = ["game_seats", "game_rounds"]
+NEW_SECTIONS = ("games", "trade")
 ESCROW_ACCOUNT = "00000000-0000-0000-0000-000000000003"
 
 
@@ -183,8 +184,9 @@ def write_config_part(path, config):
 
 def run(database, config_file, apply):
     config = read_config(config_file)
-    config_games = "games" in config
-    config.pop("games", None)
+    sections = [name for name in NEW_SECTIONS if name in config]
+    for name in sections:
+        del config[name]
     with closing(open_stopped(database)) as db:
         database_games = has_games(db)
         if database_games:
@@ -196,10 +198,8 @@ def run(database, config_file, apply):
         else:
             print("Database: already without games.")
         check_ledger(db)
-        print("Config: " + ("the games section will be removed." if config_games else "already without games."))
-        if "trade" in config:
-            print("Note: 2.3.0 also refuses the trade section. Remove that by hand if you go back to 2.3.0.")
-        if not (database_games or config_games):
+        print("Config: " + (f"to remove: {', '.join(sections)}." if sections else "already without games and trade."))
+        if not (database_games or sections):
             print("Nothing to do.")
             return
         if not apply:
@@ -207,9 +207,9 @@ def run(database, config_file, apply):
             return
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-        part = write_config_part(config_file, config) if config_games else None
+        part = write_config_part(config_file, config) if sections else None
         try:
-            if config_games:
+            if sections:
                 config_backup = backup_path(config_file, stamp)
                 shutil.copy2(config_file, config_backup)
                 match_owner(config_file, config_backup)
@@ -219,10 +219,10 @@ def run(database, config_file, apply):
                 print(f"Copied the database to {copy_database(db, database, stamp)}")
                 drop_games(db)
                 print("Removed the game tables and schema version 4.")
-            if config_games:
+            if sections:
                 os.replace(part, config_file)
                 sync_directory(config_file.parent)
-                print("Removed the games section from the config.")
+                print(f"Removed from the config: {', '.join(sections)}.")
         finally:
             if part:
                 part.unlink(missing_ok=True)

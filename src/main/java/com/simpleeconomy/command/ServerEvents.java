@@ -3,6 +3,7 @@ package com.simpleeconomy.command;
 import com.mojang.brigadier.CommandDispatcher;
 import com.simpleeconomy.SimpleEconomy;
 import com.simpleeconomy.api.TransactionResult;
+import com.simpleeconomy.economy.AccountResult;
 import com.simpleeconomy.inventory.InboxEntry;
 import com.simpleeconomy.ui.CoinflipAnimator;
 import com.simpleeconomy.ui.Feedback;
@@ -108,6 +109,7 @@ public final class ServerEvents {
         AccountCommands.register(dispatcher);
         MenuCommands.register(dispatcher);
         CoinflipCommands.register(dispatcher);
+        GameCommands.register(dispatcher);
         RequestCommands.register(dispatcher);
         TradeCommands.register(dispatcher);
         AdminCommands.register(dispatcher);
@@ -149,6 +151,7 @@ public final class ServerEvents {
         runtime.saleNotices().tick();
         runtime.requests().tick();
         runtime.trades().tick();
+        runtime.games().tick();
         int tick = server.getTickCount();
         if (tick % EXPIRY_INTERVAL_TICKS == 0) {
             runtime.coinflip().expireDue().exceptionally(failure -> {
@@ -177,6 +180,7 @@ public final class ServerEvents {
             if (online == null || online == player) {
                 runtime.daily().disconnected(player.getUUID());
                 runtime.requests().disconnected(player.getUUID());
+                runtime.games().left(player.getUUID());
             }
             runtime.trades().disconnected(player);
         }));
@@ -184,7 +188,8 @@ public final class ServerEvents {
 
     private static void load(EconomyRuntime runtime, ServerPlayer player) {
         String name = profileName(player);
-        runtime.economy().ensureAccount(player.getUUID(), name)
+        CompletableFuture<AccountResult> loaded = runtime.economy().ensureAccount(player.getUUID(), name);
+        loaded
                 .thenComposeAsync(account -> {
                     if (account.status() != TransactionResult.Status.SUCCESS) {
                         SimpleEconomy.LOGGER.warn("Could not load account of {}: {}", name, account.status());
@@ -203,6 +208,15 @@ public final class ServerEvents {
                                 "You have " + entries.size() + " item stack(s) waiting in /inbox", "/inbox"));
                     }
                 }, runtime.mainThread());
+        // Its own chain, so that a problem in games never holds back the items above.
+        loaded.thenAcceptAsync(account -> {
+            if (account.status() == TransactionResult.Status.SUCCESS && connected(runtime, player)) {
+                runtime.games().joined(player);
+            }
+        }, runtime.mainThread()).exceptionally(failure -> {
+            SimpleEconomy.LOGGER.error("Finished games could not be shown to {}", name, failure);
+            return null;
+        });
     }
 
     private static String profileName(ServerPlayer player) {

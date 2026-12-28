@@ -74,7 +74,7 @@ final class CoinflipCreateScreen implements MenuView {
             ServerMenu.redraw(click.player());
         });
 
-        List<Long> presets = presets(settings);
+        List<Long> presets = presets(settings.minStake(), settings.maxStake());
         for (int i = 0; i < presets.size(); i++) {
             long preset = presets.get(i);
             canvas.set(12 + i, Icons.button(preset == stake ? Items.GOLD_BLOCK : Items.GOLD_NUGGET,
@@ -105,11 +105,11 @@ final class CoinflipCreateScreen implements MenuView {
                 click -> create(click.player()));
     }
 
-    private static List<Long> presets(CoinflipSettings settings) {
+    static List<Long> presets(long minStake, long maxStake) {
         List<Long> presets = new ArrayList<>();
         for (long factor : PRESET_FACTORS) {
-            if (settings.minStake() <= settings.maxStake() / factor) {
-                presets.add(Money.multiply(settings.minStake(), factor));
+            if (minStake <= maxStake / factor) {
+                presets.add(Money.multiply(minStake, factor));
             }
         }
         return presets;

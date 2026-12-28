@@ -24,6 +24,7 @@ public final class Permissions {
     public static final Node SHOP = everyone("shop");
     public static final Node TRADE = everyone("trade");
     public static final Node COINFLIP = everyone("coinflip");
+    public static final Node GAMES = everyone("games");
     public static final Node DAILY = everyone("daily");
     public static final Node ADMIN = operators("admin");
     public static final Node ADMIN_SHOP = operators("admin.shop");
@@ -69,7 +70,7 @@ public final class Permissions {
     //? if neoforge {
     static void register(PermissionGatherEvent.Nodes event) {
         event.addNodes(USE.handle, PAY.handle, BALANCE_OTHERS.handle, SHOP.handle, TRADE.handle, COINFLIP.handle,
-                DAILY.handle, ADMIN.handle, ADMIN_SHOP.handle, RELOAD.handle, IMPORT.handle);
+                GAMES.handle, DAILY.handle, ADMIN.handle, ADMIN_SHOP.handle, RELOAD.handle, IMPORT.handle);
     }
     //?}
 

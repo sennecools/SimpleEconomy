@@ -2,9 +2,14 @@
 
 ## 2.4.0
 
-The database format stays the same and your config keeps working. To change the trade settings, add the
-[`trade` section](https://github.com/sennecools/SimpleEconomy/blob/master/README.md#configuration) yourself. Remove it
-again before you go back to an older version.
+**Back up your world first.** The first start updates the database, and 2.3.0 and older cannot open it afterwards. If you
+want to go back, a script does that and keeps all payments and balances. See
+[Going back from 2.4.0 to 2.3.0](https://github.com/sennecools/SimpleEconomy/blob/master/README.md#going-back-from-240-to-230).
+
+Your config keeps working and is not changed. To change the settings of trading or the games, add the
+[`trade` or `games` section](https://github.com/sennecools/SimpleEconomy/blob/master/README.md#configuration) yourself.
+
+**Trading**
 
 - New: `/trade <player>` lets two players swap items and coins. The other player gets one chat line with **[Accept]** and
   **[Decline]**. Nothing opens before they accept.
@@ -16,9 +21,25 @@ again before you go back to an older version.
   `/requests unmute trade` turns them on again.
 - New permission `simpleeconomy.trade`, for everyone by default. Server owners can turn trading off, add a tax and change
   the request time, the cooldown and the number of item places.
+
+**Games**
+
+- New: `/games` opens a lobby with Coinflip and two new games. The Coinflip button in the main menu is now **Games**, and
+  `/coinflip` still works as before.
+- **Pig race** (`/race`): back one of four pigs with coins. The backers of the winner share the pot. There is one race at a
+  time for the whole server, and anyone can watch.
+- **Connect four** (`/connect4`): ask another player, for coins or for free. The game starts only when they accept in chat.
+- You get your full stake back when you leave a race before the start, when fewer than two pigs were backed, when nobody
+  backed the winner, after a draw, and when the server stops before the result is saved.
+- One switch in `/games` turns all game invites in chat off, including coinflip challenges. It works without Better-UI too.
+- New permission `simpleeconomy.games`, for everyone by default. Both games are on by default. Server owners can turn each
+  one off and change the stakes, the times and an optional house fee.
+
+**Other changes**
+
 - Items with an extreme amount of data (over 60,000 bytes) can no longer be put in a shop, sold to a buy order or sold
   back to an admin shop. A server crash at the wrong moment could lose them. You keep the item and get a message.
-- For developers: `TransactionType` has a new value `TRADE`.
+- For developers: `TransactionType` has the new values `TRADE`, `GAME_ESCROW`, `GAME_PAYOUT` and `GAME_REFUND`.
 
 ## 2.3.0
 
