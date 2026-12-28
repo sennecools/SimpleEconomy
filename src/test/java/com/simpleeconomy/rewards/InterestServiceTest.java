@@ -179,6 +179,6 @@ class InterestServiceTest {
 
     private static EconomyConfig withInterest(EconomyConfig c, InterestSettings interest) {
         return new EconomyConfig(c.configVersion(), c.currency(), c.accounts(), c.market(), c.daily(), c.coinflip(),
-                interest, c.storage());
+                interest, c.storage(), c.trade());
     }
 }

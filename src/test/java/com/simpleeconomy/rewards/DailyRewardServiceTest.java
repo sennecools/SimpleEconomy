@@ -550,6 +550,6 @@ class DailyRewardServiceTest {
 
     private static EconomyConfig withDaily(EconomyConfig c, DailySettings daily) {
         return new EconomyConfig(c.configVersion(), c.currency(), c.accounts(), c.market(), daily, c.coinflip(),
-                c.interest(), c.storage());
+                c.interest(), c.storage(), c.trade());
     }
 }

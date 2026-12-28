@@ -37,7 +37,7 @@ public final class ConfigCodec {
                 throw Checks.invalid("configVersion", "unsupported version " + version);
             }
             Node node = new Node(root, "").only("configVersion", "currency", "accounts", "market", "daily",
-                    "coinflip", "interest", "storage");
+                    "coinflip", "interest", "storage", "trade");
             Money.Currency currency = currency(node.object("currency"));
             Money money = new Money(currency);
             return new EconomyConfig(version, currency,
@@ -46,7 +46,9 @@ public final class ConfigCodec {
                     daily(node.object("daily"), money),
                     coinflip(node.object("coinflip"), money),
                     interest(node.object("interest"), money),
-                    storage(node.object("storage")));
+                    storage(node.object("storage")),
+                    // Optional so that config files from before /trade keep loading.
+                    node.has("trade") ? trade(node.object("trade")) : TradeSettings.defaults());
         } catch (IllegalArgumentException e) {
             throw new ConfigException(e.getMessage(), e);
         }
@@ -127,6 +129,14 @@ public final class ConfigCodec {
         storageJson.addProperty("slowOperationWarnMillis", storage.slowOperationWarnMillis());
         storageJson.addProperty("shutdownTimeoutSeconds", storage.shutdownTimeoutSeconds());
         storageJson.addProperty("backupsToKeep", storage.backupsToKeep());
+
+        TradeSettings trade = config.trade();
+        JsonObject tradeJson = child(root, "trade");
+        tradeJson.addProperty("enabled", trade.enabled());
+        tradeJson.addProperty("requestSeconds", trade.requestSeconds());
+        tradeJson.addProperty("cooldownSeconds", trade.cooldownSeconds());
+        tradeJson.addProperty("itemPlaces", trade.itemPlaces());
+        tradeJson.addProperty("taxBps", trade.taxBps());
 
         return GSON.toJson(root) + "\n";
     }
@@ -222,6 +232,12 @@ public final class ConfigCodec {
         return new StorageSettings(node.integer("writerQueueCapacity"), node.integer("readerQueueCapacity"),
                 node.integer("busyTimeoutMillis"), node.longInteger("slowOperationWarnMillis"),
                 node.integer("shutdownTimeoutSeconds"), node.integer("backupsToKeep"));
+    }
+
+    private static TradeSettings trade(Node node) {
+        node.only("enabled", "requestSeconds", "cooldownSeconds", "itemPlaces", "taxBps");
+        return new TradeSettings(node.bool("enabled"), node.integer("requestSeconds"),
+                node.integer("cooldownSeconds"), node.integer("itemPlaces"), node.integer("taxBps"));
     }
 
     private static long money(String path, JsonElement element, Money money) {

@@ -62,7 +62,8 @@ final class V1ConfigMigration {
         }
 
         return new Result(new EconomyConfig(EconomyConfig.CURRENT_VERSION, currency, accounts, market,
-                daily(v1, money, warnings), defaults.coinflip(), interest, defaults.storage()), warnings);
+                daily(v1, money, warnings), defaults.coinflip(), interest, defaults.storage(),
+                TradeSettings.defaults()), warnings);
     }
 
     private static Money.Currency currency(JsonObject v1) {

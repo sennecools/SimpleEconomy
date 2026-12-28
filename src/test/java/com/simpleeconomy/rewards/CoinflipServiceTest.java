@@ -301,7 +301,7 @@ class CoinflipServiceTest {
         return new EconomyConfig(c.configVersion(), c.currency(),
                 new AccountSettings(Math.min(a.startingBalance(), maxBalance), maxBalance, a.minPayAmount(),
                         a.baltopSize(), a.historyPageSize()),
-                c.market(), c.daily(), c.coinflip(), c.interest(), c.storage());
+                c.market(), c.daily(), c.coinflip(), c.interest(), c.storage(), c.trade());
     }
 
     private CoinflipService newService(RandomGenerator random) {
@@ -328,7 +328,7 @@ class CoinflipServiceTest {
 
     private static EconomyConfig withCoinflip(EconomyConfig c, CoinflipSettings coinflip) {
         return new EconomyConfig(c.configVersion(), c.currency(), c.accounts(), c.market(), c.daily(), coinflip,
-                c.interest(), c.storage());
+                c.interest(), c.storage(), c.trade());
     }
 
     private static final class FixedCoin implements RandomGenerator {

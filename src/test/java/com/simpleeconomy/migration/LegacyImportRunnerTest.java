@@ -374,7 +374,7 @@ class LegacyImportRunnerTest {
         config = new EconomyConfig(config.configVersion(), config.currency(), new AccountSettings(
                 accounts.startingBalance(), Math.multiplyExact(max, 2), accounts.minPayAmount(), accounts.baltopSize(),
                 accounts.historyPageSize()), config.market(), config.daily(), config.coinflip(), config.interest(),
-                config.storage());
+                config.storage(), config.trade());
         ImportReport retry = runner().run(false).join();
 
         assertEquals(new ComponentReport("economy", false, 3, 2, 1, max + 100 + 100),

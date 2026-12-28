@@ -70,7 +70,8 @@ public final class ConfigService {
         }
         List<String> restartRequired = changedStorageKeys(running.storage(), loaded.storage());
         EconomyConfig applied = new EconomyConfig(loaded.configVersion(), loaded.currency(), loaded.accounts(),
-                loaded.market(), loaded.daily(), loaded.coinflip(), loaded.interest(), running.storage());
+                loaded.market(), loaded.daily(), loaded.coinflip(), loaded.interest(), running.storage(),
+                loaded.trade());
         current = applied;
         for (Consumer<EconomyConfig> listener : listeners) {
             try {
