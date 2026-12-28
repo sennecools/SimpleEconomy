@@ -382,11 +382,12 @@ class FourSessionTest {
         assertEquals(List.of(new FourSession.Halted()), answer(settle, failed(Status.UNAVAILABLE)));
 
         session = new FourSession(round, red, gold, STAKE, rules);
-        assertEquals(List.of(new FourSession.Halted()), answer((Write) session.start().getFirst(), failed(Status.UNAVAILABLE)));
+        Write refund = (Write) answer((Write) session.start().getFirst(), failed(Status.FAILED)).getFirst();
+        assertEquals(List.of(new FourSession.Halted()), answer(refund, failed(Status.UNAVAILABLE)));
     }
 
     @ParameterizedTest
-    @EnumSource(value = Status.class, names = {"SUCCESS", "FAILED", "UNAVAILABLE"}, mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = Status.class, names = {"SUCCESS", "FAILED"}, mode = EnumSource.Mode.EXCLUDE)
     void aRefusedStartTakesNothing(Status status) {
         session = new FourSession(round, red, gold, STAKE, rules);
         Write start = (Write) session.start().getFirst();

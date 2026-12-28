@@ -1,6 +1,7 @@
 package com.simpleeconomy.command;
 
 import com.simpleeconomy.config.GamesSettings;
+import com.simpleeconomy.core.Money;
 import com.simpleeconomy.request.ChatRequest;
 import com.simpleeconomy.request.RequestHandler;
 import com.simpleeconomy.request.RequestLimits;
@@ -15,6 +16,7 @@ import net.minecraft.server.level.ServerPlayer;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Requests to play Connect four and who gets invite lines; a request holds no coins. Server thread only. */
 public final class GameInvites implements GameSessions.Invites {
@@ -22,6 +24,7 @@ public final class GameInvites implements GameSessions.Invites {
     static final String TYPE = "connect4";
 
     private static final String STAKE = "stake=";
+    private static final Pattern FORBIDDEN = Pattern.compile("\u00a7.?|[\\p{Cc}\\p{Zl}\\p{Zp}]");
 
     /** The players, the open requests and the running games. */
     interface Host {
@@ -33,7 +36,7 @@ public final class GameInvites implements GameSessions.Invites {
 
         String name(UUID player);
 
-        String format(long amount);
+        Money.Currency currency();
 
         boolean canPay(UUID player, long amount);
 
@@ -124,7 +127,7 @@ public final class GameInvites implements GameSessions.Invites {
         }
         return cannotPlay(sender, target, stake)
                 .or(() -> host.canPay(sender, stake) ? Optional.empty()
-                        : Optional.of("You do not have " + host.format(stake) + "."));
+                        : Optional.of("You do not have " + coins(stake) + "."));
     }
 
     private Optional<String> cannotPlay(UUID sender, UUID target, long stake) {
@@ -137,7 +140,24 @@ public final class GameInvites implements GameSessions.Invites {
     }
 
     private String price(long stake) {
-        return stake == 0 ? "for free" : "for " + host.format(stake);
+        return stake == 0 ? "for free" : "for " + coins(stake);
+    }
+
+    private String coins(long amount) {
+        // The labels, not the result: behind a bare section sign the first digit would go too.
+        Money.Currency currency = host.currency();
+        return new Money(new Money.Currency(
+                label(currency.singular(), Money.DEFAULT_CURRENCY.singular()),
+                label(currency.plural(), Money.DEFAULT_CURRENCY.plural()),
+                label(currency.symbol(), ""),
+                currency.symbolFirst(), currency.decimals(), currency.grouping(), currency.hideZeroFraction()))
+                .format(amount);
+    }
+
+    /** Without what a request phrase forbids. */
+    private static String label(String text, String ifEmpty) {
+        String plain = FORBIDDEN.matcher(text).replaceAll("").strip();
+        return plain.isEmpty() ? ifEmpty : plain;
     }
 
     private static long stake(ChatRequest request) {
@@ -175,8 +195,8 @@ public final class GameInvites implements GameSessions.Invites {
         }
 
         @Override
-        public String format(long amount) {
-            return runtime.economy().format(amount);
+        public Money.Currency currency() {
+            return runtime.config().current().currency();
         }
 
         @Override

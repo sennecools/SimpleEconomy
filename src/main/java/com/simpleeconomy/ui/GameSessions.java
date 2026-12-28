@@ -165,6 +165,7 @@ public final class GameSessions {
         guarded(() -> {
             now++;
             retry();
+            leaveOffline();
             race(race.tick());
             List.copyOf(tables.values()).forEach(this::tick);
             if (now % TICKS_PER_SECOND == 0) {
@@ -234,7 +235,10 @@ public final class GameSessions {
 
     private void submit(RaceSession.Write write) {
         send(new Attempt("Race " + write.getClass().getSimpleName() + " " + write.round(), write.repeats(),
-                () -> rounds.race(write), result -> race(race.answer(write.round(), write.operation(), result))));
+                () -> rounds.race(write), result -> {
+                    leaveOffline();
+                    race(race.answer(write.round(), write.operation(), result));
+                }));
     }
 
     private void submit(Table table, FourSession.Write write) {
@@ -296,6 +300,11 @@ public final class GameSessions {
 
     // --- race
 
+    // The logout event waits in a queue, so the tick or answer that locks the race can come first.
+    private void leaveOffline() {
+        race.players().stream().filter(id -> host.player(id).isEmpty()).forEach(id -> race(race.left(id)));
+    }
+
     public void openRace(ServerPlayer player) {
         UUID id = player.getUUID();
         ServerMenu.open(player, new RaceView(id, host.name(id), new RaceHost(id), host.money()));
@@ -314,7 +323,9 @@ public final class GameSessions {
         Optional<UUID> round = race.round();
         if (stopped) {
             Feedback.error(player, text("The pig race is " + CLOSED));
-        } else if (round.isEmpty() || race.seat(player.getUUID()).isEmpty() && !race.waiting(player.getUUID())) {
+        } else if (race.waiting(player.getUUID())) {
+            Feedback.info(player, text("Your last choice is still being saved. Try again in a moment."));
+        } else if (round.isEmpty() || race.seat(player.getUUID()).isEmpty()) {
             Feedback.error(player, text("You have no stake in a race."));
         } else {
             takeBack(player, round.get());
@@ -323,7 +334,12 @@ public final class GameSessions {
 
     /** The race as somebody without a menu of their own sees it. */
     public RaceView.Model race(Optional<UUID> dismissed) {
-        return model(dismissed, false);
+        return model(dismissed.or(this::passed), false);
+    }
+
+    /** The finished race that a newer one has already replaced. */
+    private Optional<UUID> passed() {
+        return race.round().flatMap(current -> race.finish()).map(finish -> finish.round().id());
     }
 
     private void enter(ServerPlayer player, Optional<UUID> shown, int pig, long amount) {
@@ -451,6 +467,7 @@ public final class GameSessions {
 
     private final class RaceHost implements RaceView.Host {
         private final UUID viewer;
+        private final Optional<UUID> passed = passed();
 
         private RaceHost(UUID viewer) {
             this.viewer = viewer;
@@ -458,7 +475,7 @@ public final class GameSessions {
 
         @Override
         public RaceView.Model race(Optional<UUID> dismissed) {
-            return model(dismissed, race.waiting(viewer));
+            return model(dismissed.or(() -> passed), race.waiting(viewer));
         }
 
         @Override
@@ -608,14 +625,17 @@ public final class GameSessions {
             case FourSession.ConnectionChanged changed -> {
                 // The board shows this with the seconds left.
             }
-            case FourSession.NotStarted failed -> players(table).forEach(player -> {
-                if (failed.refunded()) {
-                    tell(session.id(), player.getUUID(), told -> Feedback.error(told, text(
-                            "The game could not start. Your " + coins(session.stake()) + " are back.")));
-                } else {
-                    Feedback.error(player, text(notStarted(failed, player.getUUID())));
-                }
-            });
+            case FourSession.NotStarted failed -> {
+                fourClosed |= failed.status() == RoundResult.Status.UNAVAILABLE;
+                players(table).forEach(player -> {
+                    if (failed.refunded()) {
+                        tell(session.id(), player.getUUID(), told -> Feedback.error(told, text(
+                                "The game could not start. Your " + coins(session.stake()) + " are back.")));
+                    } else {
+                        Feedback.error(player, text(notStarted(failed, player.getUUID())));
+                    }
+                });
+            }
             case FourSession.Finished finished -> players(table).forEach(player -> finished(session, player));
             case FourSession.Halted halted -> {
                 fourClosed = true;
@@ -840,9 +860,10 @@ public final class GameSessions {
             case BUSY -> "The server is busy.";
             case DISABLED -> "Connect four is switched off.";
             case INVALID_STAKE -> "This stake is no longer allowed.";
+            case UNAVAILABLE -> "Games for coins are " + CLOSED;
             default -> "The stakes could not be saved.";
         };
-        return "The game did not start and nothing was taken. " + reason;
+        return "The game did not start and no coins were taken. " + reason;
     }
 
     private String away(Untold untold) {

@@ -1,5 +1,6 @@
 package com.simpleeconomy.command;
 
+import com.simpleeconomy.core.Money;
 import com.simpleeconomy.request.AnswerStatus;
 import com.simpleeconomy.request.ChatRequest;
 import com.simpleeconomy.request.ChatRequestService;
@@ -57,6 +58,7 @@ class ConnectFourRequestTest {
         private final List<String> chat = new ArrayList<>();
         private final List<String> started = new ArrayList<>();
         private Optional<String> refusal = Optional.empty();
+        private Money.Currency currency = labels("coin", "coins", "");
         private long now;
 
         @Override
@@ -80,8 +82,8 @@ class ConnectFourRequestTest {
         }
 
         @Override
-        public String format(long amount) {
-            return amount + " coins";
+        public Money.Currency currency() {
+            return currency;
         }
 
         @Override
@@ -145,6 +147,26 @@ class ConnectFourRequestTest {
         assertEquals(AnswerStatus.DONE, service.accept(id, JADE).status());
         assertEquals(AnswerStatus.GONE, service.accept(id, JADE).status());
         assertEquals(List.of("Alex-Jade:100"), host.started);
+    }
+
+    @Test
+    void currencyFormattingNeverBreaksARequestOrChangesTheStake() {
+        Map<Money.Currency, String> shown = Map.of(
+                labels("coin", "\u00a76coins\u00a7r", ""), "100 coins",
+                labels("coin", "\u00a76", ""), "100 coins",
+                labels("coin", "gold\u2028coins", ""), "100 goldcoins",
+                labels("coin", "coins", "\u00a7"), "100 coins",
+                labels("coin", "coins", "\u00a7a$"), "$100");
+        shown.forEach((currency, price) -> {
+            host.currency = currency;
+            host.chat.clear();
+
+            assertEquals(CHAT, invites.ask(ALEX, JADE, 100));
+            assertEquals("Jade< Alex wants to play Connect four for " + price + ". [Accept] [Decline]", host.chat.get(0));
+            assertEquals("stake=100", open(ALEX, JADE).terms());
+            service.accept(open(ALEX, JADE).id(), JADE);
+        });
+        assertEquals(shown.size(), host.started.size());
     }
 
     @Test
@@ -289,6 +311,10 @@ class ConnectFourRequestTest {
         host.banned.clear();
         host.offline.add(JADE);
         assertFalse(invites.wants(JADE));
+    }
+
+    private static Money.Currency labels(String singular, String plural, String symbol) {
+        return new Money.Currency(singular, plural, symbol, true, 0, false, true);
     }
 
     private ChatRequest open(UUID sender, UUID target) {

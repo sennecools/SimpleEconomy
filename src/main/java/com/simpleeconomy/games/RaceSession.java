@@ -214,6 +214,14 @@ public final class RaceSession {
         return List.of(leave(shown, player, EndReason.TOOK_BACK));
     }
 
+    /** Everybody with a stake in the current round or with a write that is waiting. */
+    public Set<UUID> players() {
+        Set<UUID> players = new HashSet<>();
+        live.ifPresent(race -> players.addAll(race.seats.keySet()));
+        pending.values().forEach(waiting -> waiting.player().ifPresent(players::add));
+        return Set.copyOf(players);
+    }
+
     /** The player is gone from the server. After the lock is sent this changes nothing. */
     public List<Event> left(UUID player) {
         Optional<Pending> waiting = waitingFor(player);

@@ -144,6 +144,72 @@ class GameSessionsTest {
     }
 
     @Test
+    void aBackerWhoIsGoneBeforeTheLockIsNotInTheRaceEvenWithoutTheLogoutEvent() throws Exception {
+        TestPlayer sam = kit.join("Sam");
+        bothStake();
+        kit.games.enterRace(sam, 3, 1_000);
+        kit.answers();
+        kit.ticks(JOIN_TICKS - 1);
+        kit.online.remove(sam.getUUID());
+        kit.tick();
+        assertEquals(FUNDS, kit.balance(sam));
+        assertEquals(List.of((long) JOIN_TICKS), kit.ticksOf(RaceSession.Leave.class));
+        assertInstanceOf(RaceSession.Lock.class, kit.writes.getLast());
+        assertEquals(1, kit.rows("SELECT COUNT(*) FROM game_seats WHERE state = 'REFUNDED' AND reason = 'LEFT' AND told = 0"));
+        kit.games.left(sam.getUUID());
+        kit.answers();
+        assertEquals(1, kit.count(RaceSession.Leave.class));
+        kit.ticks(RACE_TICKS);
+        assertEquals(FUNDS + 1_000, kit.balance(jade));
+    }
+
+    @Test
+    void aStakeSavedAfterItsPlayerIsGoneIsGivenBackBeforeTheLock() throws Exception {
+        TestPlayer sam = kit.join("Sam");
+        bothStake();
+        kit.ticks(JOIN_TICKS - 1);
+        kit.games.enterRace(sam, 3, 1_000);
+        kit.games.tick();
+        kit.online.remove(sam.getUUID());
+        assertEquals(0, kit.count(RaceSession.Lock.class));
+        kit.answers();
+        assertEquals(FUNDS, kit.balance(sam));
+        assertInstanceOf(RaceSession.Leave.class, kit.writes.get(kit.writes.size() - 2));
+        assertInstanceOf(RaceSession.Lock.class, kit.writes.getLast());
+    }
+
+    @Test
+    void leavingDuringTheFirstStakeDoesNotSayThereIsNone() {
+        kit.games.enterRace(jade, 1, 1_000);
+        kit.games.leaveRace(jade);
+        assertEquals("Your last choice is still being saved. Try again in a moment.", lastLine(jade));
+        kit.answers();
+        kit.ticks(10);
+        kit.games.leaveRace(jade);
+        kit.answers();
+        assertEquals(FUNDS, kit.balance(jade));
+        kit.games.leaveRace(jade);
+        assertEquals("You have no stake in a race.", lastLine(jade));
+    }
+
+    @Test
+    void openingTheRaceShowsTheNewOneAndNotTheOldFinish() {
+        bothStake();
+        kit.games.openRace(robin);
+        kit.ticks(JOIN_TICKS + RACE_TICKS);
+        kit.games.openRace(jade);
+        assertEquals("DONE", phase(jade));
+        kit.ticks(10);
+        kit.games.enterRace(jade, 1, 1_000);
+        kit.answers();
+        assertEquals("DONE", phase(robin), "who still looks at the finish keeps it");
+        assertEquals(RaceView.Phase.JOINING, kit.games.race(Optional.empty()).phase());
+        jade.closeContainer();
+        kit.games.openRace(jade);
+        assertEquals("JOINING", phase(jade));
+    }
+
+    @Test
     void aWinnerWhoIsAwayIsPaidAndHearsItLater() throws Exception {
         bothStake();
         kit.ticks(JOIN_TICKS + 5);
@@ -388,10 +454,24 @@ class GameSessionsTest {
         kit.games.startFour(jade.getUUID(), robin.getUUID(), FUNDS);
         kit.answers();
         kit.tick();
-        assertEquals("The game did not start and nothing was taken. Robin does not have enough coins.", lastLine(jade));
-        assertEquals("The game did not start and nothing was taken. You do not have enough coins.", lastLine(robin));
+        assertEquals("The game did not start and no coins were taken. Robin does not have enough coins.", lastLine(jade));
+        assertEquals("The game did not start and no coins were taken. You do not have enough coins.", lastLine(robin));
         assertFalse(kit.games.playing(jade.getUUID()));
         assertEquals(FUNDS, kit.balance(jade));
+    }
+
+    @Test
+    void aStartWithoutStorageTakesNothingAndPromisesNoRefund() {
+        kit.fail(FourSession.Start.class, Status.UNAVAILABLE, false, 1);
+        start(1_000);
+        String line = "The game did not start and no coins were taken. Games for coins are closed until the next restart.";
+        assertEquals(List.of(line), chat(jade));
+        assertEquals(List.of(line), chat(robin));
+        assertTrue(kit.games.closed(Game.CONNECT_FOUR));
+        assertFalse(kit.games.playing(jade.getUUID()));
+        assertEquals(1, kit.writes.size());
+        start(0);
+        assertTrue(kit.games.playing(jade.getUUID()));
     }
 
     @Test
@@ -514,6 +594,10 @@ class GameSessionsTest {
         }
         kit.answers();
         return first;
+    }
+
+    private static String phase(TestPlayer player) {
+        return GameViewKit.string(GameTags.read(GameSessionsKit.icon(player, 36)), "phase");
     }
 
     private long untold() throws Exception {

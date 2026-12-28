@@ -194,7 +194,8 @@ public final class FourSession {
         Write write = pending.get();
         pending = Optional.empty();
         if (result.status() == RoundResult.Status.UNAVAILABLE) {
-            return halt();
+            // A start that storage turned away was never run, so there is no stake to give back.
+            return write instanceof Start ? cancel(result.status(), result.who(), false) : halt();
         }
         return switch (write) {
             case Start start -> started(result);
