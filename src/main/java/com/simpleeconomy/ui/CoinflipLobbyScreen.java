@@ -1,5 +1,6 @@
 package com.simpleeconomy.ui;
 
+import com.simpleeconomy.command.Permissions;
 import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.config.CoinflipSettings;
 import com.simpleeconomy.rewards.CoinflipChallenge;
@@ -51,7 +52,12 @@ public final class CoinflipLobbyScreen implements MenuView {
         }
         canvas.set(45, Icons.button(Items.ARROW, HubSupport.text("Back", ChatFormatting.YELLOW), List.of()), click -> {
             Feedback.click(click.player());
-            HubScreen.open(click.player());
+            // Coinflip has its own permission, so a player can be here without the games.
+            if (Permissions.check(click.player(), Permissions.GAMES)) {
+                GamesLobbyScreen.open(click.player());
+            } else {
+                HubScreen.open(click.player());
+            }
         });
 
         Optional<EconomyRuntime> runtime = EconomyRuntime.current();
