@@ -472,6 +472,20 @@ start and older versions cannot open it afterwards. Your config keeps working. C
 listings keep their price and sell 1 item per purchase. The [changelog](https://github.com/sennecools/SimpleEconomy/blob/master/CHANGELOG.md) lists what
 changed.
 
+### Checking the data before 2.4.0
+
+The server moves all data by itself. To be sure beforehand, the
+[upgrade script](https://github.com/sennecools/SimpleEconomy/blob/master/scripts/upgrade_data.py) does the same upgrade on a
+temporary copy and compares every row of every table. It also works while the server runs and changes nothing. It needs
+Python 3 and `rollback_games.py` in the same folder.
+
+```sh
+python3 upgrade_data.py --database <world>/data/simpleeconomy/economy.sqlite
+```
+
+With `--apply` and a stopped server it upgrades the database itself, after making a copy beside it. If one row is different,
+it takes everything back.
+
 ### Going back from 2.4.0 to 2.3.0
 
 You often don't have to. To stop the games, set `enabled` to `false` for both under `games`. To stop trading, do the same
