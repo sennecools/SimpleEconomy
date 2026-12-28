@@ -101,6 +101,8 @@ Good to know:
 
 ## Trading with a player
 
+![Steve and Mila offering items and coins in the trade menu](docs/screenshots/economy-trade.png)
+
 1. Type `/trade <player>`. They get a chat line with **[Accept]** and **[Decline]**. Nothing opens until they accept.
 2. Click items in your inventory to offer the stack, or right-click to offer one at a time. Click the coins to type an
    amount. Click an offered item to take it back.
@@ -137,6 +139,8 @@ Good to know:
 `/games` opens the lobby with Coinflip, Pig race and Connect four. The games never create coins: winners are paid from the
 stakes of the players.
 
+![Games lobby with Coinflip, Pig race and Connect four](docs/screenshots/economy-games.png)
+
 **Pig race**
 
 - There is one race at a time for the whole server. The first stake starts a countdown of 40 seconds to join.
@@ -147,6 +151,8 @@ stakes of the players.
 - Anyone can watch without a stake.
 
 **Connect four**
+
+![Connect four board with red and gold pieces](docs/screenshots/economy-connect4.png)
 
 - Ask a player with or without a stake. Nothing happens and no coins move until they accept in chat.
 - Four in a row wins: across, up or diagonal. The winner gets both stakes.
@@ -190,7 +196,7 @@ turns them back on.
 | `/trade cancel` | Cancel your trade, or take back your requests | `simpleeconomy.trade` | Everyone |
 | `/requests accept\|decline <id>` | Used by the chat buttons | None | Everyone |
 | `/requests mute\|unmute <type>` | Stop or allow requests, for example `trade` | None | Everyone |
-| `/daily` | Claim your daily reward | `simpleeconomy.daily` | Everyone |
+| `/daily` | Open the daily rewards calendar | `simpleeconomy.daily` | Everyone |
 | `/coinflip` | Open the coinflip lobby | `simpleeconomy.coinflip` | Everyone |
 | `/coinflip <amount> [heads\|tails] [player]` | Start a challenge, on heads if you don't pick a side | `simpleeconomy.coinflip` | Everyone |
 | `/coinflip accept\|cancel <id>` | Accept a challenge, or cancel your own | `simpleeconomy.coinflip` | Everyone |
