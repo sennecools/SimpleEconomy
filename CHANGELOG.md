@@ -37,6 +37,7 @@ Your config keeps working and is not changed. To change the settings of trading 
 
 **Other changes**
 
+- The spinning coin in Coinflip no longer gives the result away before it lands.
 - Items with an extreme amount of data (over 60,000 bytes) can no longer be put in a shop, sold to a buy order or sold
   back to an admin shop. A server crash at the wrong moment could lose them. You keep the item and get a message.
 - For developers: `TransactionType` has the new values `TRADE`, `GAME_ESCROW`, `GAME_PAYOUT` and `GAME_REFUND`.

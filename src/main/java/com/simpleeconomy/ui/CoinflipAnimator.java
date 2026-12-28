@@ -76,9 +76,9 @@ public final class CoinflipAnimator {
             this.face = faceAt(0);
         }
 
-        // Alternates so that the reveal is always one more flip onto the settled outcome.
-        private CoinSide faceAt(int index) {
-            return (turns.size() - index) % 2 == 0 ? outcome : CoinflipText.opposite(outcome);
+        // Starts on heads for every flip; a sequence derived from the outcome would give the result away early.
+        private static CoinSide faceAt(int index) {
+            return index % 2 == 0 ? CoinSide.HEADS : CoinSide.TAILS;
         }
 
         private boolean advance() {
