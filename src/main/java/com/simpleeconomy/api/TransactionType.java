@@ -21,5 +21,6 @@ public enum TransactionType {
     BUY_ORDER_REFUND,
     SHOP_SLOT_PURCHASE,
     SHOP_FEATURE_PURCHASE,
-    LEGACY_IMPORT
+    LEGACY_IMPORT,
+    TRADE
 }

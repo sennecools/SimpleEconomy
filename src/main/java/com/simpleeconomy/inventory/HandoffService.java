@@ -1,6 +1,7 @@
 package com.simpleeconomy.inventory;
 
 import com.simpleeconomy.storage.DbExecutor;
+import com.simpleeconomy.storage.ReadWork;
 import com.simpleeconomy.storage.StorageRejectedException;
 import com.simpleeconomy.storage.Tx;
 import com.simpleeconomy.storage.TxWork;
@@ -28,8 +29,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 public final class HandoffService {
     private static final Logger LOG = LoggerFactory.getLogger(HandoffService.class);
@@ -37,12 +40,17 @@ public final class HandoffService {
     private static final String CLAIM_PURPOSE = "claim";
     private static final String RECOVERY_PURPOSE = "recovery";
 
-    private final DbExecutor db;
+    private final Storage db;
     private final Executor mainThread;
     private final Consumer<InboxEvent> events;
     private final ConcurrentHashMap<UUID, UUID> inFlight = new ConcurrentHashMap<>();
+    private final Set<UUID> unresolvedIds = ConcurrentHashMap.newKeySet();
 
     public HandoffService(DbExecutor db, Executor mainThread, Clock clock, Consumer<InboxEvent> events) {
+        this(new DbStorage(Objects.requireNonNull(db, "db")), mainThread, clock, events);
+    }
+
+    HandoffService(Storage db, Executor mainThread, Clock clock, Consumer<InboxEvent> events) {
         this.db = Objects.requireNonNull(db, "db");
         this.mainThread = Objects.requireNonNull(mainThread, "mainThread");
         Objects.requireNonNull(clock, "clock");
@@ -156,14 +164,17 @@ public final class HandoffService {
         }
         UUID account = player.playerId();
         UUID busy = inFlight.get(account);
+        Set<UUID> unresolvedBefore = Set.copyOf(unresolvedIds);
         Map<UUID, HandoffMarker> markers = new LinkedHashMap<>();
         for (HandoffMarker marker : player.markers()) {
             if (!marker.handoffId().equals(busy)) {
                 markers.put(marker.handoffId(), marker);
             }
         }
-        Predicate<UUID> notInFlight = id -> !id.equals(busy) && !id.equals(inFlight.get(account));
-        return writeRetrying("handoff.recover", tx -> recoverTx(tx, account, markers, notInFlight))
+        // The markers were read now, so they say nothing about an exchange that ends unresolved after this point.
+        Predicate<UUID> recoverable = id -> !id.equals(busy) && !id.equals(inFlight.get(account))
+                && (unresolvedBefore.contains(id) || !unresolvedIds.contains(id));
+        return writeRetrying("handoff.recover", tx -> recoverTx(tx, account, markers, recoverable))
                 .handleAsync((checked, error) -> {
                     if (error != null) {
                         classify(error, "handoff.recover");
@@ -177,6 +188,223 @@ public final class HandoffService {
                     int cleared = clearMarkers(player, outcome.clear());
                     return new RecoveryReport(outcome.committedCount(), outcome.aborted(), outcome.returned(), cleared);
                 }, mainThread);
+    }
+
+    /** Swaps two offers: two FROM_PLAYER journals and one transaction that settles both. The future never fails. */
+    public <R> CompletableFuture<ExchangeResult<R>> exchange(UUID exchangeId, ExchangeSide first, ExchangeSide second,
+            BooleanSupplier enterSettling, ExchangeWork<R> work) {
+        Objects.requireNonNull(exchangeId, "exchangeId");
+        Objects.requireNonNull(enterSettling, "enterSettling");
+        Objects.requireNonNull(work, "work");
+        Exchange<R> exchange = new Exchange<>(exchangeId, new Leg(first), new Leg(second), work);
+        if (exchange.first.account.equals(exchange.second.account)) {
+            throw new IllegalArgumentException("a player cannot exchange with themselves: " + exchange.first.account);
+        }
+        for (Leg leg : exchange.legs()) {
+            if (!ItemDataLimits.accepts(leg.takes.stream().map(TakeRequest::item).toList())) {
+                LOG.warn("Exchange {} refused: the offer of {} holds too much item data", exchangeId, leg.account);
+                return CompletableFuture.completedFuture(nothingMoved(ExchangeResult.Cause.GATE));
+            }
+        }
+        if (inFlight.putIfAbsent(exchange.first.account, exchange.first.handoffId) != null) {
+            return CompletableFuture.completedFuture(nothingMoved(ExchangeResult.Cause.IN_PROGRESS));
+        }
+        if (inFlight.putIfAbsent(exchange.second.account, exchange.second.handoffId) != null) {
+            inFlight.remove(exchange.first.account, exchange.first.handoffId);
+            return CompletableFuture.completedFuture(nothingMoved(ExchangeResult.Cause.IN_PROGRESS));
+        }
+        guard(exchange, () -> prepareExchange(exchange, enterSettling));
+        return exchange.out;
+    }
+
+    private <R> void prepareExchange(Exchange<R> exchange, BooleanSupplier enterSettling) {
+        writeRetrying("handoff.exchange.prepare", tx -> {
+            Optional<R> rejection = Objects.requireNonNull(exchange.work.check(tx), "rejection");
+            if (rejection.isEmpty()) {
+                for (Leg leg : exchange.legs()) {
+                    List<JournalCodec.Line> payload = leg.lines.stream().map(l -> new JournalCodec.Line(Optional.empty(), l)).toList();
+                    insertJournal(tx, leg.handoffId, leg.account, HandoffDirection.FROM_PLAYER, exchange.reference(),
+                            HandoffState.PREPARED, payload, null);
+                }
+            }
+            return rejection;
+        }).whenCompleteAsync((checked, error) -> guard(exchange, () -> {
+            if (error != null) {
+                abortExchange(exchange, exchangeCause(classify(error, "handoff.exchange.prepare")));
+            } else if (!checked.committed().get()) {
+                LOG.error("Exchange {} check rolled back its transaction", exchange.id);
+                abortExchange(exchange, ExchangeResult.Cause.FAILED);
+            } else if (checked.value().isPresent()) {
+                exchange.finish(new ExchangeResult<>(ExchangeResult.Outcome.NOTHING_MOVED, ExchangeResult.Cause.REJECTED,
+                        checked.value(), false, List.of(), List.of()));
+            } else {
+                takeExchange(exchange, enterSettling);
+            }
+        }), mainThread);
+    }
+
+    private <R> void takeExchange(Exchange<R> exchange, BooleanSupplier enterSettling) {
+        boolean entered;
+        try {
+            entered = exchange.first.player.isOnline() && exchange.second.player.isOnline() && enterSettling.getAsBoolean();
+        } catch (RuntimeException e) {
+            LOG.error("Exchange {} gate failed", exchange.id, e);
+            abortExchange(exchange, ExchangeResult.Cause.FAILED);
+            return;
+        }
+        if (!entered) {
+            abortExchange(exchange, ExchangeResult.Cause.GATE);
+            return;
+        }
+        exchange.settling = true;
+        for (Leg leg : exchange.legs()) {
+            ExchangeResult.Cause failure = takeLeg(leg);
+            if (failure == ExchangeResult.Cause.NONE) {
+                continue;
+            }
+            if (exchange.legs().stream().allMatch(l -> l.taken == null)) {
+                abortExchange(exchange, failure);
+            } else {
+                returnExchange(exchange, failure);
+            }
+            return;
+        }
+        settleExchange(exchange);
+    }
+
+    private static ExchangeResult.Cause takeLeg(Leg leg) {
+        if (leg.takes.isEmpty()) {
+            return ExchangeResult.Cause.NONE;
+        }
+        try {
+            if (!leg.player.takeAndPersist(leg.handoffId, leg.takes)) {
+                return ExchangeResult.Cause.ITEMS_MISSING;
+            }
+        } catch (PersistException e) {
+            LOG.warn("Handoff {} could not persist player {} after taking items: {}", leg.handoffId, leg.account, e.getMessage());
+            return ExchangeResult.Cause.PERSIST_FAILED;
+        } catch (RuntimeException e) {
+            LOG.error("Handoff {} take failed unexpectedly for {}", leg.handoffId, leg.account, e);
+            // Unreadable markers throw on from here, which ends the exchange as UNRESOLVED.
+            leg.taken = leg.player.markers().stream().filter(m -> m.handoffId().equals(leg.handoffId)).findFirst().orElse(null);
+            return ExchangeResult.Cause.FAILED;
+        }
+        leg.taken = new HandoffMarker(leg.handoffId, HandoffDirection.FROM_PLAYER, leg.lines);
+        return ExchangeResult.Cause.NONE;
+    }
+
+    private <R> void settleExchange(Exchange<R> exchange) {
+        writeRetrying("handoff.exchange.settle", tx -> {
+            for (Leg leg : exchange.legs()) {
+                HandoffState state = requireJournal(tx.connection(), leg.handoffId).state();
+                if (state != HandoffState.PREPARED) {
+                    throw new IllegalStateException("handoff " + leg.handoffId + " was resolved as " + state + " while in flight");
+                }
+            }
+            Optional<R> rejection = Objects.requireNonNull(exchange.work.settle(tx), "rejection");
+            if (rejection.isPresent()) {
+                for (Leg leg : exchange.legs()) {
+                    if (leg.lines.isEmpty()) {
+                        abortTx(tx, leg.handoffId);
+                    } else {
+                        returnToInbox(tx, leg.account, leg.handoffId, leg.lines);
+                        resolveJournal(tx, leg.handoffId, HandoffState.RETURNED_TO_INBOX, null);
+                    }
+                }
+                return rejection;
+            }
+            receiveExchanged(tx, exchange, exchange.first, exchange.second.lines);
+            receiveExchanged(tx, exchange, exchange.second, exchange.first.lines);
+            for (Leg leg : exchange.legs()) {
+                resolveJournal(tx, leg.handoffId, HandoffState.COMMITTED, quantities(leg.lines));
+            }
+            return rejection;
+        }).whenCompleteAsync((checked, error) -> guard(exchange, () -> {
+            if (error != null) {
+                resolveExchange(exchange, exchangeCause(classify(error, "handoff.exchange.settle")), true);
+            } else if (!checked.committed().get()) {
+                LOG.error("Exchange {} settle rolled back its transaction", exchange.id);
+                resolveExchange(exchange, ExchangeResult.Cause.FAILED, true);
+            } else {
+                clearTaken(exchange);
+                exchange.finish(checked.value().isEmpty() ? exchange.done(true)
+                        : exchange.returned(ExchangeResult.Cause.REJECTED, checked.value(), true));
+            }
+        }), mainThread);
+    }
+
+    private void receiveExchanged(Tx tx, Exchange<?> exchange, Leg receiver, List<ItemLine> lines) throws SQLException {
+        List<ItemLine> merged = merge(lines);
+        for (int i = 0; i < merged.size(); i++) {
+            insertInbox(tx, exchange.inboxId(receiver, i), receiver.account, merged.get(i), InboxSource.HANDOFF_RETURN, exchange.reference());
+        }
+        if (!merged.isEmpty()) {
+            publishAdded(tx, receiver.account, merged.size());
+        }
+    }
+
+    /** After a write without a sure answer the journals decide. Markers stay, as the commit may not be on disk yet. */
+    private <R> void resolveExchange(Exchange<R> exchange, ExchangeResult.Cause cause, boolean mayReturn) {
+        db.read("handoff.exchange.resolve", c -> List.of(requireJournal(c, exchange.first.handoffId).state(),
+                requireJournal(c, exchange.second.handoffId).state())).whenCompleteAsync((states, error) -> guard(exchange, () -> {
+            if (error != null) {
+                classify(error, "handoff.exchange.resolve");
+                exchange.unresolved(cause);
+            } else if (states.stream().allMatch(s -> s == HandoffState.COMMITTED)) {
+                exchange.finish(exchange.done(false));
+            } else if (mayReturn && states.stream().allMatch(s -> s == HandoffState.PREPARED)) {
+                returnExchange(exchange, cause);
+            } else if (states.stream().allMatch(s -> s == HandoffState.RETURNED_TO_INBOX || s == HandoffState.ABORTED)) {
+                exchange.finish(exchange.returned(cause, Optional.empty(), false));
+            } else {
+                exchange.unresolved(cause);
+            }
+        }), mainThread);
+    }
+
+    private <R> void returnExchange(Exchange<R> exchange, ExchangeResult.Cause cause) {
+        writeRetrying("handoff.exchange.return", tx -> {
+            for (Leg leg : exchange.legs()) {
+                Map<UUID, HandoffMarker> marker = leg.taken == null ? Map.of() : Map.of(leg.handoffId, leg.taken);
+                RecoveryOutcome outcome = recoverTx(tx, leg.account, marker, leg.handoffId::equals);
+                if ((leg.taken == null ? outcome.aborted() : outcome.returned()) != 1) {
+                    throw new IllegalStateException("handoff " + leg.handoffId + " could not be returned: " + outcome);
+                }
+            }
+            return Boolean.TRUE;
+        }).whenCompleteAsync((checked, error) -> guard(exchange, () -> {
+            if (error != null) {
+                classify(error, "handoff.exchange.return");
+                resolveExchange(exchange, cause, false);
+            } else if (!checked.committed().get()) {
+                resolveExchange(exchange, cause, false);
+            } else {
+                clearTaken(exchange);
+                exchange.finish(exchange.returned(cause, Optional.empty(), true));
+            }
+        }), mainThread);
+    }
+
+    private <R> void abortExchange(Exchange<R> exchange, ExchangeResult.Cause cause) {
+        writeRetrying("handoff.exchange.abort", tx -> abortTx(tx, exchange.first.handoffId) + abortTx(tx, exchange.second.handoffId))
+                .whenCompleteAsync((checked, error) -> guard(exchange, () -> {
+                    if (error != null) {
+                        LOG.warn("Exchange {} abort left to recovery: {}", exchange.id, classify(error, "handoff.exchange.abort"));
+                    }
+                    exchange.finish(nothingMoved(cause));
+                }), mainThread);
+    }
+
+    private static <R> ExchangeResult<R> nothingMoved(ExchangeResult.Cause cause) {
+        return new ExchangeResult<>(ExchangeResult.Outcome.NOTHING_MOVED, cause, Optional.empty(), false, List.of(), List.of());
+    }
+
+    private static void clearTaken(Exchange<?> exchange) {
+        for (Leg leg : exchange.legs()) {
+            if (leg.taken != null) {
+                clearMarkers(leg.player, List.of(leg.handoffId));
+            }
+        }
     }
 
     private <R> void takeFromPlayer(Flow<DepositResult<R>> flow, List<TakeRequest> requests, List<ItemLine> taken,
@@ -202,7 +430,7 @@ public final class HandoffService {
             return;
         }
         writeRetrying("handoff.deposit.commit", tx -> {
-            Journal journal = loadJournal(tx, flow.handoffId).orElseThrow(() -> new IllegalStateException("journal missing " + flow.handoffId));
+            Journal journal = requireJournal(tx.connection(), flow.handoffId);
             if (journal.state() != HandoffState.PREPARED) {
                 return new DepositOutcome<R>(journal.state(), Optional.empty());
             }
@@ -289,7 +517,7 @@ public final class HandoffService {
             return;
         }
         writeRetrying("handoff.claim.commit", tx -> {
-            Journal journal = loadJournal(tx, flow.handoffId).orElseThrow(() -> new IllegalStateException("journal missing " + flow.handoffId));
+            Journal journal = requireJournal(tx.connection(), flow.handoffId);
             if (journal.state() != HandoffState.PREPARED) {
                 return journal.state();
             }
@@ -404,7 +632,7 @@ public final class HandoffService {
             if (seen.contains(id) || !include.test(id)) {
                 continue;
             }
-            Optional<Journal> journal = loadJournal(tx, id);
+            Optional<Journal> journal = loadJournal(tx.connection(), id);
             if (journal.isPresent()) {
                 if (journal.get().state() != HandoffState.PREPARED) {
                     clear.add(id);
@@ -580,14 +808,18 @@ public final class HandoffService {
         }
     }
 
-    private static Optional<Journal> loadJournal(Tx tx, UUID handoffId) throws SQLException {
-        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT handoff_id, account_id, direction, state, payload "
+    private static Optional<Journal> loadJournal(Connection c, UUID handoffId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT handoff_id, account_id, direction, state, payload "
                 + "FROM handoff_journal WHERE handoff_id = ?")) {
             ps.setString(1, handoffId.toString());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(journal(rs)) : Optional.empty();
             }
         }
+    }
+
+    private static Journal requireJournal(Connection c, UUID handoffId) throws SQLException {
+        return loadJournal(c, handoffId).orElseThrow(() -> new IllegalStateException("journal missing " + handoffId));
     }
 
     private static List<Journal> preparedJournals(Connection c, UUID account) throws SQLException {
@@ -643,6 +875,14 @@ public final class HandoffService {
             needed.merge(line.item(), line.quantity(), Math::addExact);
         }
         return needed.entrySet().stream().allMatch(e -> player.count(e.getKey()) >= e.getValue());
+    }
+
+    private static List<ItemLine> merge(List<ItemLine> lines) {
+        Map<ItemKey, Long> merged = new LinkedHashMap<>();
+        for (ItemLine line : lines) {
+            merged.merge(line.item(), line.quantity(), Math::addExact);
+        }
+        return merged.entrySet().stream().map(e -> new ItemLine(e.getKey(), e.getValue())).toList();
     }
 
     private static List<Long> quantities(List<ItemLine> lines) {
@@ -721,6 +961,21 @@ public final class HandoffService {
         }
     }
 
+    private <R> void guard(Exchange<R> exchange, Runnable step) {
+        try {
+            step.run();
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (RuntimeException | Error e) {
+            LOG.error("Exchange {} failed unexpectedly", exchange.id, e);
+            if (exchange.settling) {
+                exchange.unresolved(ExchangeResult.Cause.FAILED);
+            } else {
+                exchange.finish(nothingMoved(ExchangeResult.Cause.FAILED));
+            }
+        }
+    }
+
     private static Throwable unwrap(Throwable error) {
         Throwable t = error;
         while ((t instanceof CompletionException || t instanceof ExecutionException) && t.getCause() != null) {
@@ -758,6 +1013,33 @@ public final class HandoffService {
         };
     }
 
+    private static ExchangeResult.Cause exchangeCause(Failure failure) {
+        return switch (failure) {
+            case BUSY -> ExchangeResult.Cause.BUSY;
+            case UNAVAILABLE -> ExchangeResult.Cause.UNAVAILABLE;
+            case FAILED -> ExchangeResult.Cause.FAILED;
+        };
+    }
+
+    /** The part of {@link DbExecutor} used here, so a test can commit and then report an error. */
+    interface Storage {
+        <T> CompletableFuture<T> write(String operation, TxWork<T> work);
+
+        <T> CompletableFuture<T> read(String operation, ReadWork<T> work);
+    }
+
+    private record DbStorage(DbExecutor db) implements Storage {
+        @Override
+        public <T> CompletableFuture<T> write(String operation, TxWork<T> work) {
+            return db.write(operation, work);
+        }
+
+        @Override
+        public <T> CompletableFuture<T> read(String operation, ReadWork<T> work) {
+            return db.read(operation, work);
+        }
+    }
+
     private enum Failure { BUSY, UNAVAILABLE, FAILED }
 
     private record Journal(UUID id, UUID account, HandoffDirection direction, HandoffState state, List<JournalCodec.Line> payload) {}
@@ -789,6 +1071,83 @@ public final class HandoffService {
         void fail(Throwable error) {
             inFlight.remove(account, handoffId);
             out.completeExceptionally(error);
+        }
+    }
+
+    private static final class Leg {
+        final PlayerInventoryPort player;
+        final UUID account;
+        final UUID handoffId = UUID.randomUUID();
+        final List<TakeRequest> takes;
+        final List<ItemLine> lines;
+        HandoffMarker taken;
+
+        Leg(ExchangeSide side) {
+            this.player = side.player();
+            this.account = player.playerId();
+            this.takes = side.takes();
+            this.lines = takes.stream().map(t -> new ItemLine(t.item(), t.quantity())).toList();
+        }
+    }
+
+    private final class Exchange<R> {
+        final UUID id;
+        final Leg first;
+        final Leg second;
+        final ExchangeWork<R> work;
+        final CompletableFuture<ExchangeResult<R>> out = new CompletableFuture<>();
+        boolean settling;
+
+        Exchange(UUID id, Leg first, Leg second, ExchangeWork<R> work) {
+            this.id = id;
+            this.first = first;
+            this.second = second;
+            this.work = work;
+        }
+
+        List<Leg> legs() {
+            return List.of(first, second);
+        }
+
+        String reference() {
+            return "trade:" + id;
+        }
+
+        UUID inboxId(Leg receiver, int index) {
+            String side = receiver == first ? "first" : "second";
+            return UUID.nameUUIDFromBytes(("simpleeconomy:trade:" + id + ":" + side + ":" + index).getBytes(StandardCharsets.UTF_8));
+        }
+
+        ExchangeResult<R> done(boolean deliverNow) {
+            return new ExchangeResult<>(ExchangeResult.Outcome.DONE, ExchangeResult.Cause.NONE, Optional.empty(), deliverNow,
+                    received(first, second), received(second, first));
+        }
+
+        ExchangeResult<R> returned(ExchangeResult.Cause cause, Optional<R> rejection, boolean deliverNow) {
+            return new ExchangeResult<>(ExchangeResult.Outcome.RETURNED, cause, rejection, deliverNow, returnedRows(first), returnedRows(second));
+        }
+
+        void unresolved(ExchangeResult.Cause cause) {
+            LOG.error("Exchange {} left to recovery with handoffs {} and {}: {}", id, first.handoffId, second.handoffId, cause);
+            unresolvedIds.add(first.handoffId);
+            unresolvedIds.add(second.handoffId);
+            finish(new ExchangeResult<>(ExchangeResult.Outcome.UNRESOLVED, cause, Optional.empty(), false, List.of(), List.of()));
+        }
+
+        void finish(ExchangeResult<R> result) {
+            for (Leg leg : legs()) {
+                inFlight.remove(leg.account, leg.handoffId);
+            }
+            out.complete(result);
+        }
+
+        private List<UUID> received(Leg receiver, Leg giver) {
+            return IntStream.range(0, merge(giver.lines).size()).mapToObj(i -> inboxId(receiver, i)).toList();
+        }
+
+        private static List<UUID> returnedRows(Leg leg) {
+            int rows = leg.taken == null ? 0 : leg.taken.lines().size();
+            return IntStream.range(0, rows).mapToObj(i -> returnInboxId(leg.handoffId, i)).toList();
         }
     }
 }

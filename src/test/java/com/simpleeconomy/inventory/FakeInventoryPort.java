@@ -10,7 +10,9 @@ import java.util.concurrent.CountDownLatch;
 final class FakeInventoryPort implements PlayerInventoryPort {
     enum Crash { NONE, GIVE_BEFORE_PERSIST, GIVE_AFTER_PERSIST, TAKE_BEFORE_PERSIST, TAKE_AFTER_PERSIST, CLEAR_MARKER }
 
-    static final class SimulatedCrash extends Error {
+    enum TakeFailure { NONE, THROW_UNTAKEN, THROW_TAKEN }
+
+    static final class SimulatedCrash extends VirtualMachineError {
         private static final long serialVersionUID = 1L;
 
         SimulatedCrash(Crash point) {
@@ -26,6 +28,11 @@ final class FakeInventoryPort implements PlayerInventoryPort {
     volatile boolean online = true;
     volatile long freeSpace = Long.MAX_VALUE;
     volatile boolean failPersist;
+    volatile TakeFailure takeFailure = TakeFailure.NONE;
+    volatile Error errorAfterTake;
+    volatile boolean hideMarkers;
+    volatile boolean markersUnreadable;
+    volatile boolean failClear;
     volatile Crash crash = Crash.NONE;
     final CountDownLatch crashed = new CountDownLatch(1);
 
@@ -43,6 +50,16 @@ final class FakeInventoryPort implements PlayerInventoryPort {
 
     synchronized FakeInventoryPort restartFromDisk() {
         return new FakeInventoryPort(playerId, persisted, persistedMarkers);
+    }
+
+    void heal() {
+        failPersist = false;
+        takeFailure = TakeFailure.NONE;
+        errorAfterTake = null;
+        hideMarkers = false;
+        markersUnreadable = false;
+        failClear = false;
+        online = true;
     }
 
     synchronized void put(ItemKey item, long quantity) {
@@ -72,6 +89,9 @@ final class FakeInventoryPort implements PlayerInventoryPort {
 
     @Override
     public synchronized boolean takeAndPersist(UUID handoffId, List<TakeRequest> requests) throws PersistException {
+        if (takeFailure == TakeFailure.THROW_UNTAKEN) {
+            throw new IllegalStateException("take failed");
+        }
         Map<ItemKey, Long> needed = new LinkedHashMap<>();
         requests.forEach(r -> needed.merge(r.item(), r.quantity(), Long::sum));
         for (Map.Entry<ItemKey, Long> e : needed.entrySet()) {
@@ -96,6 +116,12 @@ final class FakeInventoryPort implements PlayerInventoryPort {
         }
         persist();
         crashIf(Crash.TAKE_AFTER_PERSIST);
+        if (takeFailure == TakeFailure.THROW_TAKEN) {
+            throw new IllegalStateException("failed after taking");
+        }
+        if (errorAfterTake != null) {
+            throw errorAfterTake;
+        }
         return true;
     }
 
@@ -134,12 +160,18 @@ final class FakeInventoryPort implements PlayerInventoryPort {
 
     @Override
     public synchronized List<HandoffMarker> markers() {
-        return List.copyOf(liveMarkers);
+        if (markersUnreadable) {
+            throw new IllegalStateException("markers unreadable");
+        }
+        return hideMarkers ? List.of() : List.copyOf(liveMarkers);
     }
 
     @Override
     public synchronized void clearMarker(UUID handoffId) {
         crashIf(Crash.CLEAR_MARKER);
+        if (failClear) {
+            throw new IllegalStateException("clear failed");
+        }
         liveMarkers.removeIf(m -> m.handoffId().equals(handoffId));
     }
 
