@@ -39,7 +39,7 @@ public final class Feedback {
         play(p, SoundEvents.UI_BUTTON_CLICK.value(), 0.3f, 1.0f);
     }
 
-    static Component button(String label, String command, String hover, ChatFormatting color) {
+    public static Component button(String label, String command, String hover, ChatFormatting color) {
         return Component.literal(label).withStyle(style -> style
                 .withColor(color)
                 .withBold(true)

@@ -1,0 +1,217 @@
+package com.simpleeconomy.command;
+
+import com.simpleeconomy.request.AnswerResult;
+import com.simpleeconomy.request.AnswerStatus;
+import com.simpleeconomy.request.ChatRequest;
+import com.simpleeconomy.request.ChatRequestService;
+import com.simpleeconomy.request.EndReason;
+import com.simpleeconomy.request.RequestHandler;
+import com.simpleeconomy.request.RequestType;
+import com.simpleeconomy.request.SendResult;
+import com.simpleeconomy.storage.StorageException;
+import com.simpleeconomy.ui.Feedback;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+/** Requests between two players and every chat line about them; server thread only. */
+public final class ChatRequests {
+
+    private final EconomyRuntime runtime;
+    private final RequestMutes mutes;
+    private final ChatRequestService service;
+    private final Map<String, RequestType> types = new LinkedHashMap<>();
+
+    ChatRequests(EconomyRuntime runtime) throws StorageException {
+        this.runtime = runtime;
+        mutes = new RequestMutes(runtime);
+        service = new ChatRequestService(() -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()),
+                id -> player(id).isPresent(), mutes::wants);
+    }
+
+    /** The sender hears about decline, expiry and a target who left from here, so handlers do not repeat that. */
+    public void register(RequestType type, RequestHandler handler) {
+        service.register(type, new Announced(handler));
+        types.put(type.id(), type);
+    }
+
+    /** Sends the request and tells both players what happened. */
+    public SendResult send(String type, ServerPlayer sender, ServerPlayer target, String terms, String phrase) {
+        SendResult result = service.send(type, sender.getUUID(), target.getUUID(), terms, phrase);
+        String name = target.getScoreboardName();
+        switch (result.status()) {
+            case SENT -> {
+                Feedback.info(target, line(result.request().orElseThrow()));
+                Feedback.success(sender, Component.literal("Request sent to " + name + "."));
+            }
+            case MATCHED -> answered(sender, result.answer().orElseThrow());
+            case REVERSE_OPEN -> Feedback.info(sender, line(result.request().orElseThrow()));
+            case ALREADY_OPEN -> error(sender, "You already sent " + name + " a request. Wait for an answer.");
+            case DISABLED -> error(sender, "These requests are turned off.");
+            case SELF -> error(sender, "You cannot send yourself a request.");
+            case OFFLINE -> error(sender, name + " is not online.");
+            case NOT_TAKING -> error(sender, name + " is not taking requests right now.");
+            case COOLDOWN -> error(sender, "Wait " + seconds(result.retryAfter()) + " before you ask " + name + " again.");
+            case TOO_MANY -> error(sender, "You have too many open requests. Wait for an answer first.");
+        }
+        return result;
+    }
+
+    public AnswerResult accept(UUID requestId, ServerPlayer actor) {
+        AnswerResult result = service.accept(requestId, actor.getUUID());
+        answered(actor, result);
+        return result;
+    }
+
+    public AnswerResult decline(UUID requestId, ServerPlayer actor) {
+        AnswerResult result = service.decline(requestId, actor.getUUID());
+        if (result.status() == AnswerStatus.DONE) {
+            actor.sendSystemMessage(declinedLine(result.request().orElseThrow().type()));
+        } else {
+            answered(actor, result);
+        }
+        return result;
+    }
+
+    public Optional<ChatRequest> find(String type, UUID sender, UUID target) {
+        return service.find(type, sender, target);
+    }
+
+    public List<ChatRequest> open(UUID player) {
+        return service.open(player);
+    }
+
+    public void withdraw(String type, UUID sender) {
+        service.withdraw(type, sender);
+    }
+
+    /** The notice kinds of all registered types; types may share one. */
+    Set<String> noticeKinds() {
+        return types.values().stream().map(RequestType::noticeKind).collect(Collectors.toUnmodifiableSet());
+    }
+
+    Set<String> typeIds() {
+        return Set.copyOf(types.keySet());
+    }
+
+    /** False if there is no such type. */
+    boolean take(ServerPlayer player, String typeId, boolean on) {
+        RequestType type = types.get(typeId);
+        if (type == null) {
+            return false;
+        }
+        mutes.set(player, type.noticeKind(), on);
+        return true;
+    }
+
+    RequestMutes mutes() {
+        return mutes;
+    }
+
+    void tick() {
+        service.tick();
+    }
+
+    void disconnected(UUID player) {
+        service.disconnected(player);
+    }
+
+    void stop() {
+        service.stop();
+    }
+
+    static Component requestLine(String senderName, ChatRequest request) {
+        return Component.literal(senderName + " " + request.phrase() + " ")
+                .append(Feedback.button("[Accept]", "/requests accept " + request.id(), "Accept this request",
+                        ChatFormatting.GREEN))
+                .append(" ")
+                .append(Feedback.button("[Decline]", "/requests decline " + request.id(), "Decline this request",
+                        ChatFormatting.RED));
+    }
+
+    static Component declinedLine(String typeId) {
+        return Component.literal("Declined. ").withStyle(ChatFormatting.GRAY)
+                .append(Feedback.button("[Stop these requests]", "/requests mute " + typeId,
+                        "Turn off all requests of this kind", ChatFormatting.YELLOW));
+    }
+
+    /** Whole seconds, rounded up, so that a wait never reads as zero. */
+    static String seconds(Duration left) {
+        long whole = Math.max(1, (left.toMillis() + 999) / 1000);
+        return whole == 1 ? "1 second" : whole + " seconds";
+    }
+
+    private Component line(ChatRequest request) {
+        return requestLine(CommandSupport.nameOf(runtime, request.sender()), request);
+    }
+
+    private void answered(ServerPlayer actor, AnswerResult result) {
+        switch (result.status()) {
+            case DONE -> {
+                // The handler shows what it started.
+            }
+            case GONE -> error(actor, "That request is no longer open.");
+            case NOT_YOURS -> error(actor, "That request is not for you.");
+            case REFUSED -> error(actor, result.message());
+            case FAILED -> result.request().ifPresent(request -> {
+                tell(request.sender(), "That request could not be started.");
+                tell(request.target(), "That request could not be started.");
+            });
+        }
+    }
+
+    private void tell(UUID id, String message) {
+        player(id).ifPresent(player -> error(player, message));
+    }
+
+    private Optional<ServerPlayer> player(UUID id) {
+        return Optional.ofNullable(runtime.server().getPlayerList().getPlayer(id));
+    }
+
+    private static void error(ServerPlayer player, String message) {
+        Feedback.error(player, Component.literal(message));
+    }
+
+    private final class Announced implements RequestHandler {
+
+        private final RequestHandler handler;
+
+        private Announced(RequestHandler handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        public void onAccept(ChatRequest request) {
+            handler.onAccept(request);
+        }
+
+        @Override
+        public Optional<String> refusal(ChatRequest request) {
+            return handler.refusal(request);
+        }
+
+        @Override
+        public void onEnd(ChatRequest request, EndReason reason) {
+            String target = CommandSupport.nameOf(runtime, request.target());
+            switch (reason) {
+                case DECLINED -> tell(request.sender(), target + " declined your request.");
+                case EXPIRED -> tell(request.sender(), target + " did not answer your request.");
+                case DISCONNECTED -> tell(request.sender(), target + " left. Your request is gone.");
+                case WITHDRAWN, STOPPED -> {
+                    // Nobody is waiting for an answer.
+                }
+            }
+            handler.onEnd(request, reason);
+        }
+    }
+}

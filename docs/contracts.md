@@ -11,7 +11,7 @@ signature, table or column only through the contracts owner. Section numbers are
 - **Loader boundary.** `net.minecraft.*`, `net.neoforged.*`, `net.fabricmc.*`, `com.mojang.*` imports are allowed **only** in
   `com.simpleeconomy.ui`, `com.simpleeconomy.command`, `com.simpleeconomy.migration` and
   `com.simpleeconomy.SimpleEconomy`. Every other package (`api`, `core`, `config`, `storage`, `economy`,
-  `rewards`, `market`, `inventory`) is plain Java 21 plus `java.sql`, `com.google.gson` and `org.slf4j` only,
+  `rewards`, `market`, `inventory`, `request`) is plain Java 21 plus `java.sql`, `com.google.gson` and `org.slf4j` only,
   and is unit-tested without Minecraft. sqlite-jdbc ships as `META-INF/embedded/sqlite-jdbc.jar`, never jarJar or
   `include`, and is reached only through `storage.SqliteDriver`'s isolated class loader: main code never imports
   `org.sqlite`, so other mods exporting `org.sqlite` cannot clash with it.
@@ -42,12 +42,14 @@ signature, table or column only through the contracts owner. Section numbers are
 | `rewards/**` | rewards | no |
 | `market/**` | market | no |
 | `inventory/**` | inventory | no |
+| `request/**` | requests | no |
 | `ui/Inventory*.java` (MC adapter for `inventory`) | inventory | yes |
 | `migration/**` (replaces planned `legacy`) | legacy | yes |
 | `ui/ServerMenu, AnvilInputMenu, Icons, Feedback` | menus | yes |
 | `ui/Market*, Shop*, Inbox*` | shopui | yes |
 | `ui/Hub*, Daily*, Coinflip*` | hub | yes |
 | `command/**` incl. `command/EconomyRuntime.java`, `SimpleEconomy.java` | commands | yes |
+| `command/ChatRequests, RequestCommands, RequestMutes` | requests | yes |
 
 `core/EconomyRuntime.java` from the plan moves to `command/EconomyRuntime.java` because it holds `MinecraftServer`.
 
@@ -241,7 +243,7 @@ All tables are `STRICT`. Database file: `<world>/data/simpleeconomy/economy.sqli
 
 ```sql
 CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT;
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;   -- 'currency_decimals', 'created_at'
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;   -- 'currency_decimals', 'created_at', 'request_mute:<uuid>:<kind>'
 
 CREATE TABLE accounts (
   account_id TEXT PRIMARY KEY CHECK (length(account_id) = 36),
@@ -1050,6 +1052,7 @@ public final class EconomyRuntime {
     public CoinflipService coinflip();
     public InterestService interest();
     public LegacySavedDataImporter legacyImporter();
+    public ChatRequests requests();                      // §13.5
 }
 public final class Permissions {
     public static final Node USE, PAY, BALANCE_OTHERS, SHOP, COINFLIP, DAILY, ADMIN, ADMIN_SHOP, RELOAD, IMPORT;
@@ -1064,7 +1067,7 @@ Fabric: vanilla operator levels only; no permission nodes and no permissions-mod
 ### 13.2 Startup (NeoForge `ServerStartingEvent`, Fabric `SERVER_STARTED`), fail closed
 1. `ConfigService.load(<server dir>/config/simpleeconomy/config.json)`
 2. `DbExecutor.open(server.getWorldPath(LevelResource.ROOT).resolve("data/simpleeconomy/economy.sqlite"), cfg.storage(), mainThread, Clock.systemUTC())`
-3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`
+3. `economy.start()`, `handoffs`, `market.start()`, `coinflip.start()`, then `new ChatRequests(runtime)` as the last service; it loads the mutes
 4. `interest.payCompletedWeek()` (async), then `ApiInstaller.install(economy)`.
 
 Any exception: log ERROR, close what opened, no runtime. Commands still register and reply "Economy unavailable".
@@ -1078,7 +1081,9 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
 - `PlayerEvent.Clone` (NeoForge only): `InventoryEvents.onClone`.
 - `ServerTickEvent.Post` / `END_SERVER_TICK`: `CoinflipAnimator.tick` every tick; `coinflip.expireDue()` every 20 ticks;
   the daily reminder 40 ticks after a join, when `shouldRemind` and the player has `DAILY`;
-  `interest.payCompletedWeek()` every 6000 ticks.
+  `interest.payCompletedWeek()` every 6000 ticks; `requests.tick()` every tick.
+- `PlayerLoggedOutEvent` / `ServerPlayConnectionEvents.DISCONNECT`: on the main thread, `daily.disconnected` and
+  `requests.disconnected`, both skipped when a quick rejoin already put a new player object in place.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
 - Sale notices (§11) have one path, claim then chat. `MarketEvent.Sale` only marks an online seller as due: now, or 5
   seconds after their last sale message. A join marks them due after 40 ticks. The server tick claims and sends; if the
@@ -1087,14 +1092,65 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
     possible, never more than 3 lines and `and 4 more sales: +120 coins`.
   - After a join, exactly one message for everything: `While you were away: 12 sales, 340 items, +1,250 coins`.
   - Counts are items, coins are after tax.
-- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, close open `ServerMenu`s, stop accepting new UI actions.
+- `ServerStoppingEvent` / `SERVER_STOPPING`: `ApiInstaller.uninstall(economy)`, `requests.stop()`, close open `ServerMenu`s, stop accepting new UI actions.
 - `ServerStoppedEvent` / `SERVER_STOPPED`: `db.shutdown(storage.shutdownTimeoutSeconds)`, clear runtime.
 
 ### 13.4 Commands
 `/menu`, `/economy`, `/bal [player]`, `/pay <player> <amount>`, `/baltop`, `/transactions [page]`, `/shops`, `/shop [player]`,
 `/inbox`, `/daily`, `/coinflip [<amount> [heads|tails] [player]] | accept <id> | cancel <id>`,
+`/requests accept|decline <id>`, `/requests mute|unmute <type>`,
 `/eco add|remove|set <player> <amount>`, `/eco import-legacy [--dry-run]`, `/simpleeconomy reload`. Amounts parse with
 `Money.parse`; offline players resolve through `EconomyCache.byName`. Each command execution uses a fresh `requestId`.
+
+### 13.5 Chat requests — `com.simpleeconomy.request` (requests lane, no MC types)
+One player asks another in chat and nothing opens until the other accepts. No type is registered by default.
+```java
+public record RequestType(String id, String noticeKind, Supplier<RequestLimits> limits, boolean autoMatch)
+    public RequestType(String id, String noticeKind, Supplier<RequestLimits> limits);          // autoMatch = false
+public record RequestLimits(boolean enabled, Duration expiry, Duration cooldown)
+public record ChatRequest(UUID id, String type, UUID sender, UUID target, String terms, String phrase, long expiresAtMillis)
+public interface RequestHandler {
+    void onAccept(ChatRequest request);                                                         // once, both online
+    default Optional<String> refusal(ChatRequest request);                                      // keeps the request open
+    default void onEnd(ChatRequest request, EndReason reason);
+}
+public enum EndReason { DECLINED, EXPIRED, WITHDRAWN, DISCONNECTED, STOPPED }
+public enum SendStatus { SENT, MATCHED, REVERSE_OPEN, ALREADY_OPEN, DISABLED, SELF, OFFLINE, NOT_TAKING, COOLDOWN, TOO_MANY }
+public record SendResult(SendStatus status, Optional<ChatRequest> request, Duration retryAfter, Optional<AnswerResult> answer)
+public enum AnswerStatus { DONE, GONE, NOT_YOURS, REFUSED, FAILED }
+public record AnswerResult(AnswerStatus status, Optional<ChatRequest> request, String message)
+
+public final class ChatRequestService {
+    public ChatRequestService(LongSupplier monotonicMillis, Predicate<UUID> online, BiPredicate<UUID, String> wants);
+    public void register(RequestType type, RequestHandler handler);
+    public SendResult send(String type, UUID sender, UUID target, String terms, String phrase);
+    public AnswerResult accept(UUID requestId, UUID actor);
+    public AnswerResult decline(UUID requestId, UUID actor);
+    public Optional<ChatRequest> find(String type, UUID sender, UUID target);
+    public List<ChatRequest> open(UUID player);                                                 // a copy
+    public void withdraw(String type, UUID sender);
+    public void disconnected(UUID player);
+    public void tick();
+    public void stop();
+}
+```
+- Main thread only. Requests live in memory, carry no value and are gone after a restart; a stake is taken in `onAccept`.
+- `terms` (at most 1,024 characters) and `phrase` (1 to 200, one line, no control characters or `§`) never change. The
+  service never reads `terms`; the caller builds the phrase from the same values, never from text a player typed.
+- One open request per type and unordered pair, at most 3 per sender over all types. The same sender again gets
+  `ALREADY_OPEN`. An invite back gets `REVERSE_OPEN` with the open request and accepts nothing, unless the type has
+  `autoMatch` and both terms and phrase are equal: then `MATCHED`.
+- Accept checks: open, not expired, actor is the target, both online, type enabled, `refusal`. The clock decides about
+  expiry, not the last `tick`. The request is removed before `onAccept`, so a second click gets `GONE`. `DONE` means only
+  that `onAccept` returned; `FAILED` means it threw, and the request stays closed.
+- An exception in a callback is logged and never reaches the caller. Callbacks may call every method.
+- The cooldown is per type, sender and target, starts at every end other than accept and survives a relog.
+- Type ids match `[a-z][a-z0-9_]{0,31}`; notice kinds match `[a-z_]+\.[a-z_]+`, at most 32 characters, so no digits.
+  Two types may share a kind.
+- `ChatRequests` (`EconomyRuntime.requests()`) owns the service, the mutes and the chat line. Its buttons run `/requests`
+  with the request id, so an old line never accepts a newer request.
+- Mutes are `meta` rows `request_mute:<uuid>:<kind>`, loaded at start and written async. Where Better-UI knows the kind,
+  it owns the switch and there is no own row. `NoticePreferences.notices` includes the kinds of registered types.
 
 ## 14. Idempotency key registry
 

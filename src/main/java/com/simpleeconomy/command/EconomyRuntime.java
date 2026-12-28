@@ -44,6 +44,7 @@ public final class EconomyRuntime {
     private final LegacySavedDataImporter legacyImporter;
     private final DailyReminders dailyReminders = new DailyReminders();
     private final SaleNotices saleNotices;
+    private final ChatRequests requests;
     private boolean stopping;
 
     private EconomyRuntime(MinecraftServer server, MainThreadExecutor mainThread, Clock clock, ConfigService config,
@@ -66,6 +67,8 @@ public final class EconomyRuntime {
         interest = new InterestService(db, economy, config::current, clock);
         Path worldData = server.getWorldPath(LevelResource.ROOT).resolve("data");
         legacyImporter = new LegacySavedDataImporter(db, economy, server.registryAccess(), worldData, config::current, clock);
+        // Last, because it reads the services of this runtime.
+        requests = new ChatRequests(this);
     }
 
     public static Optional<EconomyRuntime> current() {
@@ -110,6 +113,7 @@ public final class EconomyRuntime {
         stopping = true;
         saleNotices.stop();
         ApiInstaller.uninstall(economy);
+        requests.stop();
         for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
             if (player.containerMenu instanceof ServerMenu) {
                 player.closeContainer();
@@ -191,6 +195,10 @@ public final class EconomyRuntime {
 
     SaleNotices saleNotices() {
         return saleNotices;
+    }
+
+    public ChatRequests requests() {
+        return requests;
     }
 
     public CoinflipService coinflip() {

@@ -6,9 +6,9 @@ import net.minecraft.server.level.ServerPlayer;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 /** The optional notices, which players switch off in Better-UI; without it all are on. Main thread only. */
 public final class NoticePreferences {
@@ -21,40 +21,67 @@ public final class NoticePreferences {
 
     private static final List<String> KINDS = List.of(SALES, ORDERS, INBOX, DAILY_REWARD, COINFLIP_INVITE);
     // Null when Better-UI is missing or older than its notice settings.
-    private static final MethodHandle WANTS = find();
+    private static final MethodHandle WANTS =
+            find("wants", boolean.class, ServerPlayer.class, String.class, boolean.class);
+    private static final MethodHandle SET = find("set", void.class, ServerPlayer.class, String.class, boolean.class);
     private static boolean failureLogged;
+    private static boolean setFailureLogged;
 
     private NoticePreferences() {
     }
 
     /** Every kind that this version obeys and whether the player gets it now; Better-UI finds this by reflection. */
     public static Map<String, Boolean> notices(ServerPlayer player) {
-        return KINDS.stream().collect(Collectors.toUnmodifiableMap(kind -> kind, kind -> wants(player, kind)));
+        Map<String, Boolean> notices = new HashMap<>();
+        KINDS.forEach(kind -> notices.put(kind, wants(player, kind)));
+        EconomyRuntime.current().map(EconomyRuntime::requests).ifPresent(requests -> requests.noticeKinds()
+                .forEach(kind -> notices.put(kind, requests.mutes().wants(player.getUUID(), kind))));
+        return Map.copyOf(notices);
     }
 
     static boolean wants(ServerPlayer player, String kind) {
+        return wants(player, kind, true);
+    }
+
+    /** The fallback counts when Better-UI is missing or knows no choice for this kind. */
+    static boolean wants(ServerPlayer player, String kind, boolean fallback) {
         if (WANTS == null) {
-            return true;
+            return fallback;
         }
         try {
-            return (boolean) WANTS.invokeExact(player, kind, true);
+            return (boolean) WANTS.invokeExact(player, kind, fallback);
         } catch (Throwable failure) {
             if (!failureLogged) {
                 failureLogged = true;
-                SimpleEconomy.LOGGER.warn("Better-UI could not tell which notices a player wants; all are sent", failure);
+                SimpleEconomy.LOGGER.warn("Better-UI could not tell which notices a player wants; defaults are used", failure);
             }
-            return true;
+            return fallback;
         }
     }
 
-    private static MethodHandle find() {
+    /** Asks Better-UI to keep this choice; only a {@link #wants} afterwards tells whether it did. */
+    static void set(ServerPlayer player, String kind, boolean on) {
+        if (SET == null) {
+            return;
+        }
         try {
-            return MethodHandles.publicLookup().findStatic(Class.forName("com.senne.betterui.Notices"), "wants",
-                    MethodType.methodType(boolean.class, ServerPlayer.class, String.class, boolean.class));
+            SET.invokeExact(player, kind, on);
+        } catch (Throwable failure) {
+            if (!setFailureLogged) {
+                setFailureLogged = true;
+                SimpleEconomy.LOGGER.warn("Better-UI could not save which notices a player wants", failure);
+            }
+        }
+    }
+
+    private static MethodHandle find(String method, Class<?> result, Class<?>... parameters) {
+        try {
+            return MethodHandles.publicLookup().findStatic(Class.forName("com.senne.betterui.Notices"), method,
+                    MethodType.methodType(result, parameters));
         } catch (ClassNotFoundException absent) {
             return null;
         } catch (ReflectiveOperationException | LinkageError incompatible) {
-            SimpleEconomy.LOGGER.warn("Better-UI has an unsupported notice API; all notices are sent", incompatible);
+            SimpleEconomy.LOGGER.warn("Better-UI has an unsupported notice API: no usable {}", method, incompatible);
             return null;
         }
     }

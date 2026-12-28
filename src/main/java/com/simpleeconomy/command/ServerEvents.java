@@ -108,6 +108,7 @@ public final class ServerEvents {
         AccountCommands.register(dispatcher);
         MenuCommands.register(dispatcher);
         CoinflipCommands.register(dispatcher);
+        RequestCommands.register(dispatcher);
         AdminCommands.register(dispatcher);
     }
 
@@ -145,6 +146,7 @@ public final class ServerEvents {
         CoinflipAnimator.tick(server);
         runtime.dailyReminders().tick(runtime);
         runtime.saleNotices().tick();
+        runtime.requests().tick();
         int tick = server.getTickCount();
         if (tick % EXPIRY_INTERVAL_TICKS == 0) {
             runtime.coinflip().expireDue().exceptionally(failure -> {
@@ -172,6 +174,7 @@ public final class ServerEvents {
             ServerPlayer online = runtime.server().getPlayerList().getPlayer(player.getUUID());
             if (online == null || online == player) {
                 runtime.daily().disconnected(player.getUUID());
+                runtime.requests().disconnected(player.getUUID());
             }
         }));
     }
