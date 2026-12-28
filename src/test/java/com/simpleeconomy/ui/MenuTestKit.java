@@ -4,6 +4,8 @@ import com.mojang.authlib.GameProfile;
 import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.command.Permissions;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
@@ -121,6 +123,8 @@ final class MenuTestKit {
         boolean gone;
         List<Component> messages;
         List<Component> actionBar;
+        Runnable onRegistryAccess;
+        private RegistryAccess registries;
         private int lastContainerId;
         private Queue<Runnable> serverTasks;
 
@@ -136,6 +140,8 @@ final class MenuTestKit {
             player.inventory = new Inventory(player);
             //?}
             player.serverTasks = new ArrayDeque<>();
+            player.onRegistryAccess = () -> { };
+            player.registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
             player.messages = new ArrayList<>();
             player.actionBar = new ArrayList<>();
             DedicatedServer server = allocate(DedicatedServer.class);
@@ -149,6 +155,9 @@ final class MenuTestKit {
             ServerLevel level = allocate(ServerLevel.class);
             put(level, ServerLevel.class, "server", server);
             put(player, Entity.class, "level", level);
+            //? if <1.21.6 {
+            put(player, ServerPlayer.class, "server", server);
+            //?}
             put(player, Entity.class, "position", Vec3.ZERO);
             put(player, Entity.class, "random", RandomSource.create(1));
             put(player, Player.class, "inventoryMenu", new InventoryMenu(player.inventory, true, player));
@@ -202,6 +211,17 @@ final class MenuTestKit {
         @Override
         public void displayClientMessage(Component message, boolean overlay) {
             (overlay ? actionBar : messages).add(message);
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            onRegistryAccess.run();
+            return registries;
+        }
+
+        @Override
+        public String getScoreboardName() {
+            return "TestPlayer";
         }
 
         @Override

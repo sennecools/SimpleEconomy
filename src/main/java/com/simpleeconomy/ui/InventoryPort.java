@@ -40,10 +40,24 @@ public final class InventoryPort implements PlayerInventoryPort {
     static final String MARKERS = "simpleeconomy:handoffs";
     private static final Logger LOG = LoggerFactory.getLogger(InventoryPort.class);
 
+    /** An Error from encode comes before the file changes; an Error from replace may come after it. */
+    interface PlayerFile {
+        CompoundTag encode();
+
+        void replace(CompoundTag data) throws IOException;
+    }
+
     private final ServerPlayer player;
+    private final PlayerFile file;
 
     private InventoryPort(ServerPlayer player) {
         this.player = player;
+        this.file = new DiskFile();
+    }
+
+    InventoryPort(ServerPlayer player, PlayerFile file) {
+        this.player = player;
+        this.file = file;
     }
 
     public static InventoryPort of(ServerPlayer player) {
@@ -83,8 +97,8 @@ public final class InventoryPort implements PlayerInventoryPort {
         boolean taken;
         try {
             taken = take(handoffId, requests, snapshot);
-        } catch (RuntimeException e) {
-            snapshot.restore();
+        } catch (Throwable e) {
+            snapshot.restoreAfter(e);
             throw e;
         }
         if (taken) {
@@ -133,8 +147,8 @@ public final class InventoryPort implements PlayerInventoryPort {
         List<Long> applied;
         try {
             applied = give(handoffId, lines);
-        } catch (RuntimeException e) {
-            snapshot.restore();
+        } catch (Throwable e) {
+            snapshot.restoreAfter(e);
             throw e;
         }
         if (applied.stream().anyMatch(a -> a > 0)) {
@@ -261,18 +275,19 @@ public final class InventoryPort implements PlayerInventoryPort {
         *///?}
     }
 
+    /** Keeps the list itself, so callers must not use it afterwards. */
     private void storeMarkers(ListTag list) {
         //? if neoforge {
         if (list.isEmpty()) {
             player.getPersistentData().remove(MARKERS);
         } else {
-            player.getPersistentData().put(MARKERS, list.copy());
+            player.getPersistentData().put(MARKERS, list);
         }
         //?} else {
         /*if (list.isEmpty()) {
             player.removeAttached(InventoryEvents.HANDOFFS);
         } else {
-            player.setAttached(InventoryEvents.HANDOFFS, list.copy());
+            player.setAttached(InventoryEvents.HANDOFFS, list);
         }
         *///?}
     }
@@ -328,16 +343,27 @@ public final class InventoryPort implements PlayerInventoryPort {
     }
 
     private void persistOrRestore(Snapshot snapshot) throws PersistException {
-        Path dir = server().getWorldPath(LevelResource.PLAYER_DATA_DIR);
+        CompoundTag data;
         try {
-            CompoundTag data = savePlayer();
-            DurableFile.replace(dir.resolve(player.getStringUUID() + ".dat"), dir.resolve(player.getStringUUID() + ".dat.se-tmp"),
-                    tmp -> NbtIo.writeCompressed(data, tmp));
+            data = file.encode();
+        } catch (RuntimeException e) {
+            throw failedSave(snapshot, e);
+        } catch (Throwable e) {
+            snapshot.restoreAfter(e);
+            throw e;
+        }
+        try {
+            // Not restored after an Error here: the file may already hold the marker.
+            file.replace(data);
         } catch (IOException | RuntimeException e) {
-            snapshot.restore();
-            throw new PersistException("could not save player data of " + player.getScoreboardName(), e);
+            throw failedSave(snapshot, e);
         }
         sync();
+    }
+
+    private PersistException failedSave(Snapshot snapshot, Exception cause) {
+        snapshot.restore();
+        return new PersistException("could not save player data of " + player.getScoreboardName(), cause);
     }
 
     private CompoundTag savePlayer() {
@@ -359,7 +385,9 @@ public final class InventoryPort implements PlayerInventoryPort {
             if (player.containerMenu != player.inventoryMenu) {
                 player.containerMenu.broadcastChanges();
             }
-        } catch (RuntimeException e) {
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (RuntimeException | Error e) {
             LOG.error("Inventory sync to {} failed", player.getScoreboardName(), e);
         }
     }
@@ -378,6 +406,20 @@ public final class InventoryPort implements PlayerInventoryPort {
         return new Snapshot(copies, storedMarkers());
     }
 
+    private final class DiskFile implements PlayerFile {
+        @Override
+        public CompoundTag encode() {
+            return savePlayer();
+        }
+
+        @Override
+        public void replace(CompoundTag data) throws IOException {
+            Path dir = server().getWorldPath(LevelResource.PLAYER_DATA_DIR);
+            DurableFile.replace(dir.resolve(player.getStringUUID() + ".dat"), dir.resolve(player.getStringUUID() + ".dat.se-tmp"),
+                    tmp -> NbtIo.writeCompressed(data, tmp));
+        }
+    }
+
     private final class Snapshot {
         private final List<ItemStack> slots;
         private final ListTag markers;
@@ -388,12 +430,22 @@ public final class InventoryPort implements PlayerInventoryPort {
         }
 
         void restore() {
+            storeMarkers(markers);
             NonNullList<ItemStack> live = slots();
             for (int slot = 0; slot < slots.size(); slot++) {
-                live.set(slot, slots.get(slot).copy());
+                live.set(slot, slots.get(slot));
             }
-            storeMarkers(markers);
             sync();
+        }
+
+        void restoreAfter(Throwable failure) {
+            try {
+                restore();
+            } catch (Throwable e) {
+                if (e != failure) {
+                    failure.addSuppressed(e);
+                }
+            }
         }
     }
 }
