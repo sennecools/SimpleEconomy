@@ -877,6 +877,7 @@ public final class MarketService {
                     .filter(rejected -> rejected.status() != MarketStatus.SUCCESS)
                     .orElse(MarketResult.of(MarketStatus.FAILED));
             case ITEMS_MISSING -> MarketResult.of(MarketStatus.ITEMS_MISSING);
+            case TOO_MUCH_DATA -> MarketResult.of(MarketStatus.TOO_MUCH_DATA);
             case PLAYER_OFFLINE -> MarketResult.of(MarketStatus.INVALID);
             case IN_PROGRESS -> MarketResult.of(MarketStatus.IN_PROGRESS);
             case BUSY -> MarketResult.of(MarketStatus.BUSY);

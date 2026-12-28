@@ -205,6 +205,7 @@ final class ShopUi {
             case FEATURE_LIMIT -> "All featured spots are taken.";
             case BUDGET_EXHAUSTED -> "The buyback budget is exhausted.";
             case ITEMS_MISSING -> "You do not have those items.";
+            case TOO_MUCH_DATA -> "That item holds too much data to be sold. You still have it.";
             case INVALID -> "That is not allowed.";
             case DISABLED -> "That feature is disabled.";
             case IN_PROGRESS -> "Another item transfer is still in progress.";
@@ -220,7 +221,7 @@ final class ShopUi {
 
     static void failDeposit(ServerPlayer player, MarketStatus status) {
         fail(player, status);
-        if (status != MarketStatus.ITEMS_MISSING && status != MarketStatus.IN_PROGRESS) {
+        if (status != MarketStatus.ITEMS_MISSING && status != MarketStatus.TOO_MUCH_DATA && status != MarketStatus.IN_PROGRESS) {
             Feedback.info(player, text("Any items that left your inventory are in /inbox.", ChatFormatting.YELLOW));
         }
     }

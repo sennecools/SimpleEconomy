@@ -12,6 +12,7 @@ public enum MarketStatus {
     FEATURE_LIMIT,
     BUDGET_EXHAUSTED,
     ITEMS_MISSING,
+    TOO_MUCH_DATA,
     INVALID,
     DISABLED,
     IN_PROGRESS,

@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -257,6 +259,68 @@ class HandoffServiceTest {
         assertEquals(0, runs.get());
         assertEquals(1L, port.count(DIAMOND));
         assertEquals(List.of("ABORTED"), journalStates());
+    }
+
+    private static ItemKey itemOfBytes(int bytes, String filler) {
+        int fillerBytes = (int) ItemDataLimits.modifiedUtf8Bytes(filler);
+        return new ItemKey("minecraft:paper", filler.repeat(bytes / fillerBytes) + "x".repeat(bytes % fillerBytes), 3955);
+    }
+
+    private DepositResult<String> depositOneOfEach(FakeInventoryPort port, List<ItemKey> items, AtomicInteger runs) throws Exception {
+        return await(handoffs.depositFromPlayer(port, "listing",
+                items.stream().map(item -> new TakeRequest(item, 1, OptionalInt.empty())).toList(), accepting(runs)));
+    }
+
+    @Test
+    void itemTextIsLimitedInModifiedUtf8Bytes() throws Exception {
+        for (String filler : List.of("x", "\0", "é", "€", "😀")) {
+            FakeInventoryPort port = new FakeInventoryPort(player);
+            ItemKey largest = itemOfBytes(60_000, filler);
+            ItemKey tooLarge = itemOfBytes(60_001, filler);
+            port.put(largest, 1);
+            port.put(tooLarge, 1);
+            AtomicInteger runs = new AtomicInteger();
+            long journals = count("SELECT COUNT(*) FROM handoff_journal");
+            assertEquals(DepositResult.of(DepositResult.Status.TOO_MUCH_DATA), depositOneOfEach(port, List.of(tooLarge), runs));
+            assertEquals(0, runs.get());
+            assertEquals(1L, port.count(tooLarge));
+            assertEquals(List.of(), port.markers());
+            assertEquals(journals, count("SELECT COUNT(*) FROM handoff_journal"));
+            assertEquals(DepositResult.Status.ACCEPTED, depositOneOfEach(port, List.of(largest), runs).status());
+            assertEquals(0L, port.count(largest));
+        }
+        assertEquals(0L, count("SELECT COUNT(*) FROM inbox_items"));
+    }
+
+    @Test
+    void itemTextBytesMatchWhatWriteUtfWrites() throws Exception {
+        String text = "a\0\u007F\u0080\u07FF\u0800\uFFFF😀\uD800";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DataOutputStream(out).writeUTF(text);
+        assertEquals(out.size() - Short.BYTES, ItemDataLimits.modifiedUtf8Bytes(text));
+    }
+
+    @Test
+    void oneDepositIsLimitedInTotal() throws Exception {
+        ItemKey large = itemOfBytes(60_000, "x");
+        int rest = 256 * 1024 - 4 * 60_000;
+        ItemKey fits = itemOfBytes(rest, "x");
+        ItemKey oneTooMany = itemOfBytes(rest + 1, "x");
+        FakeInventoryPort port = new FakeInventoryPort(player);
+        port.put(large, 4);
+        port.put(fits, 1);
+        port.put(oneTooMany, 1);
+        AtomicInteger runs = new AtomicInteger();
+        assertEquals(DepositResult.Status.TOO_MUCH_DATA,
+                depositOneOfEach(port, List.of(large, large, large, large, oneTooMany), runs).status());
+        assertEquals(0, runs.get());
+        assertEquals(4L, port.count(large));
+        assertEquals(List.of(), journalStates());
+        assertEquals(DepositResult.Status.ACCEPTED,
+                depositOneOfEach(port, List.of(large, large, large, large, fits), runs).status());
+        assertEquals(1, runs.get());
+        assertEquals(0L, port.count(large));
+        assertEquals(1L, port.count(oneTooMany));
     }
 
     @Test

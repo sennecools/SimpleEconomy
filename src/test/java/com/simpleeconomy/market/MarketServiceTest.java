@@ -176,6 +176,17 @@ class MarketServiceTest {
     }
 
     @Test
+    void itemWithTooMuchDataIsRefusedAndKept() throws Exception {
+        openShop();
+        ItemKey huge = new ItemKey("minecraft:paper", "x".repeat(60_001), 3955);
+        seller.give(huge, 1);
+        assertEquals(MarketStatus.TOO_MUCH_DATA, market.createListing(seller, huge, "Paper", MarketCategory.MISC, 1, PRICE)
+                .join().status());
+        assertEquals(1, seller.count(huge));
+        assertEquals(0, kit.unitsInStorage(huge));
+    }
+
+    @Test
     void purchaseFromPlayerShopMovesMoneyTaxAndItemsAtomically() throws Exception {
         openShop();
         ListingRecord listing = list(DIAMOND, 10, PRICE);

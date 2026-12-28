@@ -92,6 +92,9 @@ public final class HandoffService {
         if (!player.isOnline()) {
             return CompletableFuture.completedFuture(DepositResult.of(DepositResult.Status.PLAYER_OFFLINE));
         }
+        if (!ItemDataLimits.accepts(requests.stream().map(TakeRequest::item).toList())) {
+            return CompletableFuture.completedFuture(DepositResult.of(DepositResult.Status.TOO_MUCH_DATA));
+        }
         UUID account = player.playerId();
         UUID handoffId = UUID.randomUUID();
         if (inFlight.putIfAbsent(account, handoffId) != null) {
