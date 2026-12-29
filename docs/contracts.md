@@ -1016,6 +1016,8 @@ Rules:
   with 1. An item that cannot be decoded, such as one of a removed mod, does not match. It also runs on the writer thread.
 - Buying or withdrawing the item sets `state = REMOVED` and raises `revision` in the same tx. The replay check of
   `purchase` comes first, so a repeated request still answers `SUCCESS`. A later buyer gets `STALE_TERMS`.
+- `changeTerms` to `bundleSize` 1 closes a listing that is an exhausted one-off after it, in the same tx, and answers
+  `SUCCESS` with the `REMOVED` record.
 - `restock` and a `bundleSize` above 1 answer `INVALID`. A restock that finds a one-off only in the tx returns the taken
   items to the inbox. Price changes, featuring and removing work as before.
 - Several identical unstackable items in one listing are an ordinary listing. Limit: because only the row counts, such a

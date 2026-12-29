@@ -339,6 +339,7 @@ public final class MarketService {
             MarketRows.updateOne(c, "UPDATE listings SET unit_price = ?, bundle_size = ?, revision = revision + 1, "
                     + "updated_at = ? WHERE listing_id = ? AND revision = ? AND state = 'ACTIVE'", price, bundleSize, tx.now(),
                     listingId.toString(), expectedRevision);
+            closeIfExhaustedOneOff(c, listingId, shop);
             return okListing(tx, listingId);
         });
     }

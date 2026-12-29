@@ -401,6 +401,22 @@ class MarketOneOffTest {
     }
 
     @Test
+    void anEmptyBundleThatBecomesAOneOffClosesAtOnce() throws Exception {
+        ListingRecord pair = list(sword, 2, 2);
+        ListingRecord empty = value(market.withdrawStock(sellerId, pair.listingId(), 2));
+        assertEquals(List.of(ListingState.ACTIVE, 1L), List.of(empty.state(), empty.revision()));
+
+        ListingRecord result = value(market.changeTerms(sellerId, pair.listingId(), 1, PRICE, 1));
+
+        assertEquals(List.of(ListingState.REMOVED, OptionalLong.of(0), 1L, 3L),
+                List.of(result.state(), result.stock(), result.bundleSize(), result.revision()));
+        assertEquals(result, stored(pair));
+        assertEquals(Optional.empty(), market.view().listing(pair.listingId()));
+        assertEquals(2, kit.inbox(sellerId, "LISTING_WITHDRAW"));
+        assertEquals(2, kit.unitsInStorage(sword));
+    }
+
+    @Test
     void aOneOffRefusesRestockAndBundlesButTakesANewPrice() throws Exception {
         ListingRecord listing = list(sword, 1);
         seller.give(sword, 1);
