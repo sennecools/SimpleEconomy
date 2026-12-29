@@ -31,7 +31,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -40,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Player and admin shops, listings and buy orders (contracts section 11). */
@@ -71,32 +74,53 @@ public final class MarketService {
     private final Supplier<EconomyConfig> config;
     private final Clock clock;
     private final Consumer<MarketEvent> events;
+    private final Predicate<ItemKey> singleStack;
     private volatile MarketSnapshot snapshot;
 
+    /** Treats every item as stackable, so no listing is a one-off. */
     public MarketService(DbExecutor db, EconomyService economy, HandoffService handoffs, Supplier<EconomyConfig> config,
             Clock clock, Consumer<MarketEvent> events) {
+        this(db, economy, handoffs, config, clock, events, item -> false);
+    }
+
+    /** {@code singleStack} matches items with a maximum stack size of one; it also runs on the writer thread. */
+    public MarketService(DbExecutor db, EconomyService economy, HandoffService handoffs, Supplier<EconomyConfig> config,
+            Clock clock, Consumer<MarketEvent> events, Predicate<ItemKey> singleStack) {
         this.db = Objects.requireNonNull(db, "db");
         this.economy = Objects.requireNonNull(economy, "economy");
         this.handoffs = Objects.requireNonNull(handoffs, "handoffs");
         this.config = Objects.requireNonNull(config, "config");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.events = Objects.requireNonNull(events, "events");
+        this.singleStack = Objects.requireNonNull(singleStack, "singleStack");
         this.snapshot = MarketSnapshot.empty(clock);
     }
 
-    /** Blocking full (re)load; runs on the writer thread so it is ordered with every committed market write. */
+    /** Closes exhausted one-offs, then a blocking full (re)load on the writer thread, ordered with every market write. */
     public void start() throws StorageException {
         db.writeBlocking("market.load", tx -> {
             Connection c = tx.connection();
-            MarketSnapshot loaded = new MarketSnapshot(clock, MarketRows.allShops(c), MarketRows.activeListings(c),
+            List<ShopRecord> shops = MarketRows.allShops(c);
+            long closed = closeExhaustedOneOffs(c, shops);
+            MarketSnapshot loaded = new MarketSnapshot(clock, shops, MarketRows.activeListings(c),
                     MarketRows.openOrders(c), MarketRows.favorites(c));
-            tx.afterCommit(() -> snapshot = loaded);
+            tx.afterCommit(() -> {
+                snapshot = loaded;
+                if (closed > 0) {
+                    LOG.info("Closed {} sold out one-off listings", closed);
+                }
+            });
             return null;
         });
     }
 
     public MarketView view() {
         return snapshot;
+    }
+
+    /** A player listing of one unstackable item: it cannot be restocked or bundled and closes when its item is gone. */
+    public boolean isOneOff(ListingRecord listing) {
+        return isOneOff(listing, snapshot.shop(listing.shopId()));
     }
 
     public CompletableFuture<MarketResult<ShopRecord>> openShop(UUID owner, String name) {
@@ -239,6 +263,9 @@ public final class MarketService {
         if (current.stock().isEmpty() || current.stock().getAsLong() > settings.maxListingStock() - quantity) {
             return completed(MarketStatus.LIMIT_EXCEEDED, current);
         }
+        if (isOneOff(current)) {
+            return completed(MarketStatus.INVALID, current);
+        }
         return deposit(seller, "market.listing.restock", current.item(), quantity, (tx, handoffId) -> {
             Connection c = tx.connection();
             Optional<ListingRecord> found = MarketRows.listing(c, listingId);
@@ -246,12 +273,16 @@ public final class MarketService {
                 return fail(MarketStatus.NOT_FOUND);
             }
             ListingRecord listing = found.get();
-            if (!ownsPlayerShop(MarketRows.shop(c, listing.shopId()), owner)) {
+            Optional<ShopRecord> shop = MarketRows.shop(c, listing.shopId());
+            if (!ownsPlayerShop(shop, owner)) {
                 return fail(MarketStatus.NOT_OWNER);
             }
             if (listing.state() != ListingState.ACTIVE || !listing.item().equals(current.item())
                     || listing.stock().isEmpty()) {
                 return fail(MarketStatus.STALE_TERMS, listing);
+            }
+            if (isOneOff(listing, shop)) {
+                return fail(MarketStatus.INVALID, listing);
             }
             long max = settings().maxListingStock();
             if (listing.stock().getAsLong() > max - quantity) {
@@ -291,7 +322,8 @@ public final class MarketService {
                 return fail(MarketStatus.NOT_FOUND);
             }
             ListingRecord listing = found.get();
-            if (!ownsPlayerShop(MarketRows.shop(c, listing.shopId()), actor)) {
+            Optional<ShopRecord> shop = MarketRows.shop(c, listing.shopId());
+            if (!ownsPlayerShop(shop, actor)) {
                 return fail(MarketStatus.NOT_OWNER);
             }
             if (listing.state() != ListingState.ACTIVE || listing.revision() != expectedRevision
@@ -300,6 +332,9 @@ public final class MarketService {
             }
             if (listing.price() == price && listing.bundleSize() == bundleSize) {
                 return ok(listing);
+            }
+            if (bundleSize != 1 && isOneOff(listing, shop)) {
+                return fail(MarketStatus.INVALID, listing);
             }
             MarketRows.updateOne(c, "UPDATE listings SET unit_price = ?, bundle_size = ?, revision = revision + 1, "
                     + "updated_at = ? WHERE listing_id = ? AND revision = ? AND state = 'ACTIVE'", price, bundleSize, tx.now(),
@@ -321,7 +356,8 @@ public final class MarketService {
                 return fail(MarketStatus.NOT_FOUND);
             }
             ListingRecord listing = found.get();
-            if (!ownsPlayerShop(MarketRows.shop(c, listing.shopId()), actor)) {
+            Optional<ShopRecord> shop = MarketRows.shop(c, listing.shopId());
+            if (!ownsPlayerShop(shop, actor)) {
                 return fail(MarketStatus.NOT_OWNER);
             }
             if (listing.state() != ListingState.ACTIVE || listing.stock().isEmpty()) {
@@ -334,6 +370,7 @@ public final class MarketService {
                     + "AND state = 'ACTIVE' AND stock >= ?", quantity, tx.now(), listingId.toString(), quantity);
             handoffs.addToInbox(tx, actor, new ItemLine(listing.item(), quantity), InboxSource.LISTING_WITHDRAW,
                     listingId.toString());
+            closeIfExhaustedOneOff(c, listingId, shop);
             return okListing(tx, listingId);
         });
     }
@@ -496,6 +533,7 @@ public final class MarketService {
             if (shop.owner().isPresent()) {
                 MarketRows.addSaleNotice(c, shop.owner().get(), listingId, buyer, 1, items, total - tax, tx.now());
             }
+            closeIfExhaustedOneOff(c, listingId, Optional.of(shop));
             publishListing(tx, listingId);
             Purchase purchase = new Purchase(listingId, items, total, tax, List.of(inboxId),
                     economy.ledger().toResult(posted, TransactionType.MARKET_PURCHASE, total));
@@ -982,6 +1020,40 @@ public final class MarketService {
 
     private MarketSettings settings() {
         return config.get().market();
+    }
+
+    private boolean isOneOff(ListingRecord listing, Optional<ShopRecord> shop) {
+        return shop.isPresent() && shop.get().kind() == ShopKind.PLAYER
+                && listing.bundleSize() == 1 && listing.buybackUnitPrice().isEmpty() && listing.stock().isPresent()
+                && listing.stock().getAsLong() <= 1 && listing.totalSold() <= 1 - listing.stock().getAsLong()
+                && singleStack.test(listing.item());
+    }
+
+    private long closeExhaustedOneOffs(Connection c, List<ShopRecord> shops) throws SQLException {
+        Map<UUID, ShopRecord> byId = new HashMap<>();
+        shops.forEach(shop -> byId.put(shop.shopId(), shop));
+        long closed = 0;
+        for (ListingRecord listing : MarketRows.activeListings(c)) {
+            if (closeIfExhaustedOneOff(c, listing, Optional.ofNullable(byId.get(listing.shopId())))) {
+                closed++;
+            }
+        }
+        return closed;
+    }
+
+    private void closeIfExhaustedOneOff(Connection c, UUID listingId, Optional<ShopRecord> shop) throws SQLException {
+        closeIfExhaustedOneOff(c, MarketRows.listing(c, listingId).orElseThrow(), shop);
+    }
+
+    private boolean closeIfExhaustedOneOff(Connection c, ListingRecord listing, Optional<ShopRecord> shop)
+            throws SQLException {
+        if (listing.stock().orElse(1) != 0 || !isOneOff(listing, shop)) {
+            return false;
+        }
+        MarketRows.updateOne(c, "UPDATE listings SET state = 'REMOVED', revision = revision + 1 "
+                + "WHERE listing_id = ? AND revision = ? AND state = 'ACTIVE' AND stock = 0", listing.listingId().toString(),
+                listing.revision());
+        return true;
     }
 
     private static ShopRecord requireShop(Connection c, UUID shopId) throws SQLException {

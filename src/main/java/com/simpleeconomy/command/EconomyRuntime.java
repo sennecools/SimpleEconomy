@@ -16,6 +16,7 @@ import com.simpleeconomy.storage.DbExecutor;
 import com.simpleeconomy.storage.StorageException;
 import com.simpleeconomy.ui.GameSessions;
 import com.simpleeconomy.ui.ServerMenu;
+import com.simpleeconomy.ui.SingleStackItems;
 import com.simpleeconomy.ui.TradeSessions;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -67,7 +68,8 @@ public final class EconomyRuntime {
         saleNotices = SaleNotices.forServer(server, mainThread.nextTick(), economy::format, this::market);
         Notifications notifications = new Notifications(server, mainThread, economy, saleNotices);
         handoffs = new HandoffService(db, mainThread.nextTick(), clock, notifications::inbox);
-        market = new MarketService(db, economy, handoffs, config::current, clock, notifications::market);
+        market = new MarketService(db, economy, handoffs, config::current, clock, notifications::market,
+                new SingleStackItems(server.registryAccess()));
         market.start();
         SecureRandom random = new SecureRandom();
         coinflip = new CoinflipService(db, economy, config::current, clock, random, notifications::coinflip);
