@@ -59,7 +59,7 @@ final class MarketListingScreen extends ShopView {
         }
         ListingRecord listing = found.get();
         ShopRecord shop = foundShop.get();
-        set(4, icon(runtime, listing, shop, List.of()));
+        set(4, ShopUi.listingIcon(runtime, player, listing, details(runtime, listing, shop)));
         button(30, ShopUi.button(Items.CHEST, ShopUi.text("Visit " + shop.name(), ChatFormatting.AQUA)),
                 click -> MarketScreen.openShop(player, shop.shopId()));
         if (ShopUi.owns(shop, player.getUUID())) {
@@ -170,12 +170,11 @@ final class MarketListingScreen extends ShopView {
         }
     }
 
-    private ItemStack icon(EconomyRuntime runtime, ListingRecord listing, ShopRecord shop, List<Component> extra) {
+    private static List<Component> details(EconomyRuntime runtime, ListingRecord listing, ShopRecord shop) {
         List<Component> details = new ArrayList<>();
         details.add(ShopUi.text("Shop: " + shop.name() + " (" + ShopUi.seller(runtime, shop) + ")", ChatFormatting.GRAY));
         details.add(ShopUi.text("Sold: " + listing.totalSold(), ChatFormatting.GRAY));
-        details.addAll(extra);
-        return ShopUi.listingIcon(runtime, player, listing, details);
+        return details;
     }
 
     private void confirm(String heading, ListingRecord terms, BiFunction<EconomyRuntime, ListingRecord, List<Component>> lines,
@@ -185,7 +184,11 @@ final class MarketListingScreen extends ShopView {
             ListingRecord shown = active(runtime, listingId)
                     .filter(latest -> latest.revision() == terms.revision()).orElse(terms);
             return runtime.market().view().shop(terms.shopId())
-                    .map(shop -> icon(runtime, shown, shop, lines.apply(runtime, shown)))
+                    .map(shop -> {
+                        List<Component> details = details(runtime, shown, shop);
+                        details.addAll(lines.apply(runtime, shown));
+                        return ShopUi.confirmIcon(runtime, player, shown, details);
+                    })
                     .orElseGet(() -> ShopUi.button(Items.BARRIER, ShopUi.text("Shop not found", ChatFormatting.RED)));
         }, onConfirm, this::show).show();
     }

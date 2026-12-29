@@ -1116,7 +1116,7 @@ confirm) has these lines after the item's own lore, in this order:
 | Only if 0 < stock < size | - | `Sold out: 12 left, a purchase needs 16` |
 | Only with buyback | `Buys at: 1 coin` | `Buys at: 1 coin per item` |
 | Only on a group (2.5.0) | `Variants: 3` | - |
-| Only on a one-off (2.5.0) | `Sold one at a time` | - |
+| Only on a one-off (2.5.0), never in a buy confirm | `Sold one at a time` | - |
 | Then as before | `Shop: `, `Sold: `, `Featured`, `Click to ...` | the same |
 
 - Amount: the icon count is `bundleSize` if that fits the item's max stack size, else 1. It is never stock and never
@@ -1162,6 +1162,7 @@ Servers up to 2.1.0 send `Buy N` with `Total:`, `Not enough stock for N` and `Bu
 | `Manage listing` | 16 `Change price`, 19 `Withdraw 1 item`, 25, 27 and 34 as before. No 10-14, 18, 20-23 |
 | `Sell an item` | 13 `Items per purchase: 1` and 31 `Put in stock: 1 item`, both gray with `Unavailable: sold one at a time`. No 10, 11, 15, 16, 28, 29, 33-35 |
 
+- The buy confirm leaves the line out: Better-UI, also 4.0.1 and older, shows a line it does not know there as a red warning.
 - A click on a group opens `Choose a variant` if at least one of its listings still has the drawn id and revision. A click
   on a variant or a single one-off opens that listing only if both are unchanged. Otherwise the player gets
   `No longer available` in chat and the menu is drawn again. Other listings open with their current terms, as before.

@@ -77,6 +77,22 @@ final class ShopUi {
 
     /** Shows the lead of the group with the stock of the whole group. */
     static ItemStack listingIcon(EconomyRuntime runtime, ServerPlayer player, ListingGroup group, List<Component> details) {
+        if (!runtime.market().isOneOff(group.lead())) {
+            return termsIcon(runtime, player, group, details);
+        }
+        List<Component> marked = new ArrayList<>();
+        marked.add(text(ListingText.ONE_OFF_LINE, ChatFormatting.GRAY));
+        marked.addAll(details);
+        return termsIcon(runtime, player, group, marked);
+    }
+
+    /** Without the one-off line, because Better-UI shows a line it does not know in a buy confirm as a warning. */
+    static ItemStack confirmIcon(EconomyRuntime runtime, ServerPlayer player, ListingRecord listing, List<Component> details) {
+        return termsIcon(runtime, player, new ListingGroup(List.of(listing)), details);
+    }
+
+    private static ItemStack termsIcon(EconomyRuntime runtime, ServerPlayer player, ListingGroup group,
+                                       List<Component> details) {
         ListingRecord listing = group.lead();
         ListingText terms = draftText(runtime, listing.price(), listing.bundleSize(), group.stock());
         List<Component> lore = new ArrayList<>();
@@ -87,9 +103,6 @@ final class ShopUi {
         listing.buybackUnitPrice().ifPresent(price -> lore.add(text(terms.buybackLine(price), ChatFormatting.GREEN)));
         if (group.hasVariants()) {
             lore.add(text(ListingText.variantsLine(group.listings().size()), ChatFormatting.AQUA));
-        }
-        if (runtime.market().isOneOff(listing)) {
-            lore.add(text(ListingText.ONE_OFF_LINE, ChatFormatting.GRAY));
         }
         lore.addAll(details);
         return bundleIcon(player, listing.item(), listing.displayName(), terms, lore);
