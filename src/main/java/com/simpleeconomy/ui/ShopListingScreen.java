@@ -58,7 +58,9 @@ final class ShopListingScreen extends ShopView {
         if (pending()) {
             set(31, ShopUi.button(Items.CLOCK, ShopUi.text("Processing...", ChatFormatting.YELLOW)));
         }
-        restockButtons(runtime, listing);
+        if (!runtime.market().isOneOff(listing)) {
+            restockButtons(runtime, listing);
+        }
         withdrawButtons(runtime, listing);
         termsButtons(runtime, listing);
         featureButton(runtime, listing);
@@ -73,6 +75,9 @@ final class ShopListingScreen extends ShopView {
         button(16, ShopUi.button(Items.SUNFLOWER, ShopUi.text("Change price", ChatFormatting.GOLD), now),
                 click -> promptMoney(runtime, text.pricePrompt(), listing.price(), settings.maxUnitPrice(),
                         price -> changeTerms(listing, price, listing.bundleSize())));
+        if (runtime.market().isOneOff(listing)) {
+            return;
+        }
         button(18, ShopUi.button(Items.HOPPER, ShopUi.text(text.bundleLabel(), ChatFormatting.GOLD), now),
                 click -> promptNumber(text.bundlePrompt(), listing.bundleSize(), settings.maxListingStock(),
                         bundleSize -> changeTerms(listing, listing.price(), bundleSize)));
@@ -148,6 +153,10 @@ final class ShopListingScreen extends ShopView {
 
     private void withdrawButtons(EconomyRuntime runtime, ListingRecord listing) {
         long stock = listing.stock().orElse(0);
+        if (runtime.market().isOneOff(listing)) {
+            withdrawButton(19, 1, "Withdraw " + ListingText.itemCount(1), stock);
+            return;
+        }
         for (int i = 0; i < PRESETS.length; i++) {
             withdrawButton(19 + i, PRESETS[i], "Withdraw " + ListingText.itemCount(PRESETS[i]), stock);
         }
@@ -179,6 +188,9 @@ final class ShopListingScreen extends ShopView {
                     if (result.status() == MarketStatus.SUCCESS) {
                         Feedback.success(current, ShopUi.text("Moved " + ListingText.itemCount(quantity) + " to /inbox",
                                 ChatFormatting.GREEN));
+                        if (isCurrent() && active(runtime).isEmpty()) {
+                            back.run();
+                        }
                     } else {
                         ShopUi.fail(current, result.status());
                     }

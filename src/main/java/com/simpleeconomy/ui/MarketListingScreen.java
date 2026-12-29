@@ -92,15 +92,13 @@ final class MarketListingScreen extends ShopView {
     private void buyButtons(EconomyRuntime runtime, ListingRecord listing) {
         ListingText text = ShopUi.listingText(runtime, listing);
         long balance = balance(runtime);
+        if (runtime.market().isOneOff(listing)) {
+            buyButton(10, text.buyLabel(1), listing, text, 1, balance);
+            return;
+        }
         long[] amounts = text.amounts();
         for (int i = 0; i < amounts.length; i++) {
-            int slot = 10 + i;
-            long purchases = amounts[i];
-            Component total = ShopUi.text(text.totalLine(purchases), ChatFormatting.GOLD);
-            text.unavailableLine(purchases, balance).ifPresentOrElse(
-                    reason -> set(slot, unavailable(text.buyLabel(purchases), total, ShopUi.text(reason, ChatFormatting.RED))),
-                    () -> button(slot, ShopUi.button(Items.EMERALD, ShopUi.text(text.buyLabel(purchases), ChatFormatting.GREEN),
-                            total), click -> confirmBuy(listing, purchases, Optional.empty())));
+            buyButton(10 + i, text.buyLabel(amounts[i]), listing, text, amounts[i], balance);
         }
         String another = "Buy another amount";
         text.unavailableLine(1, balance).ifPresentOrElse(
@@ -113,6 +111,14 @@ final class MarketListingScreen extends ShopView {
                             click -> promptNumber(text.amountPrompt(), max,
                                     purchases -> confirmBuy(listing, purchases, Optional.empty())));
                 });
+    }
+
+    private void buyButton(int slot, String label, ListingRecord listing, ListingText text, long purchases, long balance) {
+        Component total = ShopUi.text(text.totalLine(purchases), ChatFormatting.GOLD);
+        text.unavailableLine(purchases, balance).ifPresentOrElse(
+                reason -> set(slot, unavailable(label, total, ShopUi.text(reason, ChatFormatting.RED))),
+                () -> button(slot, ShopUi.button(Items.EMERALD, ShopUi.text(label, ChatFormatting.GREEN), total),
+                        click -> confirmBuy(listing, purchases, Optional.empty())));
     }
 
     private void sellButtons(EconomyRuntime runtime, ListingRecord listing, long price) {
@@ -211,11 +217,15 @@ final class MarketListingScreen extends ShopView {
                                     ChatFormatting.GREEN));
                             ShopUi.deliver(runtime, current, purchase.inboxIds());
                             if (screen.isCurrent()) {
-                                show();
+                                showOrLeave(runtime);
                             }
                         }
                         case STALE_TERMS -> {
-                            ShopUi.fail(current, result.status());
+                            if (active(runtime, listingId).isEmpty()) {
+                                Feedback.error(current, ShopUi.noLongerAvailable());
+                            } else {
+                                ShopUi.fail(current, result.status());
+                            }
                             if (screen.isCurrent()) {
                                 active(runtime, listingId)
                                         .filter(latest -> latest.item().equals(terms.item())
@@ -225,7 +235,7 @@ final class MarketListingScreen extends ShopView {
                                                                 ? "The listing changed, confirm again"
                                                                 : "Price changed. "
                                                                         + ShopUi.listingText(runtime, latest).nowLine())),
-                                                this::show);
+                                                () -> showOrLeave(runtime));
                             }
                         }
                         case OUT_OF_STOCK, NOT_FOUND -> {
@@ -237,6 +247,15 @@ final class MarketListingScreen extends ShopView {
                         default -> ShopUi.fail(current, result.status());
                     }
                 }));
+    }
+
+    /** A closed listing has nothing left to show. */
+    private void showOrLeave(EconomyRuntime runtime) {
+        if (active(runtime, listingId).isPresent()) {
+            show();
+        } else {
+            back.run();
+        }
     }
 
     private void confirmSell(ListingRecord terms, long quantity, Optional<String> notice) {

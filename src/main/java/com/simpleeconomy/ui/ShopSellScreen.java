@@ -13,10 +13,15 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.OptionalLong;
 import java.util.function.LongConsumer;
 
 final class ShopSellScreen extends ShopDraftScreen {
+    private static final String ONE_OFF = ListingText.ONE_OFF_LINE.toLowerCase(Locale.ROOT);
+
+    private boolean unstackable;
+
     ShopSellScreen(ServerPlayer player, Runnable back) {
         super(player, back);
     }
@@ -34,6 +39,7 @@ final class ShopSellScreen extends ShopDraftScreen {
     @Override
     void itemSelected(ItemStack stack) {
         quantity = stack.getCount();
+        unstackable = stack.getMaxStackSize() == 1;
     }
 
     private long owned() {
@@ -48,20 +54,35 @@ final class ShopSellScreen extends ShopDraftScreen {
     void render(EconomyRuntime runtime) {
         long owned = owned();
         long limit = stockLimit(runtime);
+        boolean oneOff = item != null && unstackable && owned <= 1;
+        if (oneOff) {
+            quantity = 1;
+            bundleSize = 1;
+        }
         ListingText terms = terms(runtime, OptionalLong.of(item == null ? 0 : quantity));
         itemSlot(4, terms);
+        if (oneOff) {
+            // Better-UI reads both numbers, so they stay as information.
+            set(13, unavailable(terms.bundleLabel(), ONE_OFF));
+            set(31, unavailable(terms.stockLabel(), ONE_OFF));
+        } else {
+            bundleRow(runtime, terms, limit);
+            stockRow(terms, owned, limit);
+        }
+        priceStep(20, -1, runtime);
+        priceButton(22, runtime, terms);
+        priceStep(24, 1, runtime);
+        categoryButton(40);
+        backButton(45, back);
+        submitButton(49, "List for sale", problems(terms, owned, limit), () -> summary(runtime, terms), () -> list(runtime));
+    }
+
+    private void bundleRow(EconomyRuntime runtime, ListingText terms, long limit) {
         bundleStep(10, -16, limit);
         bundleStep(11, -1, limit);
         bundleButton(13, runtime, terms);
         bundleStep(15, 1, limit);
         bundleStep(16, 16, limit);
-        priceStep(20, -1, runtime);
-        priceButton(22, runtime, terms);
-        priceStep(24, 1, runtime);
-        stockRow(terms, owned, limit);
-        categoryButton(40);
-        backButton(45, back);
-        submitButton(49, "List for sale", problems(terms, owned, limit), () -> summary(runtime, terms), () -> list(runtime));
     }
 
     private void bundleStep(int slot, long delta, long limit) {
