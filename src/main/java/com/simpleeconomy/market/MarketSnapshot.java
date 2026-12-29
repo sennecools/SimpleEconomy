@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /** Immutable committed market state; holds ACTIVE listings and OPEN buy orders only. */
@@ -110,17 +111,77 @@ final class MarketSnapshot implements MarketView {
 
     @Override
     public Page<ListingRecord> search(MarketQuery query) {
+        return page(matches(query), query);
+    }
+
+    @Override
+    public Page<ListingGroup> searchGroups(MarketQuery query, Predicate<ListingRecord> oneOff) {
+        List<ListingRecord> matches = matches(query);
+        return page(inOwnShop(query) ? matches.stream().map(listing -> new ListingGroup(List.of(listing))).toList()
+                : group(matches, oneOff), query);
+    }
+
+    private List<ListingRecord> matches(MarketQuery query) {
         long now = clock.millis();
         String needle = query.search().strip().toLowerCase(Locale.ROOT);
         Set<UUID> favoriteShops = query.favoritesOnly() ? favorites(query.viewer()) : Set.of();
-        Stream<ListingRecord> stream = query.shopId().map(id -> listingsByShop.getOrDefault(id, List.of()))
-                .orElse(listingList).stream()
+        List<ListingRecord> source = query.featuredOnly() ? featured(now) : listingList;
+        Stream<ListingRecord> stream = source.stream()
+                .filter(listing -> query.shopId().map(listing.shopId()::equals).orElse(true))
                 .filter(listing -> query.category().map(category -> listing.category() == category).orElse(true))
                 .filter(listing -> !query.favoritesOnly() || favoriteShops.contains(listing.shopId()))
                 .filter(listing -> needle.isEmpty()
                         || listing.displayName().toLowerCase(Locale.ROOT).contains(needle)
                         || listing.item().itemId().toLowerCase(Locale.ROOT).contains(needle));
-        List<ListingRecord> matches = stream.sorted(comparator(query.sort(), now)).toList();
+        if (!query.featuredOnly()) {
+            stream = stream.sorted(comparator(query.sort(), now));
+        }
+        if (!inOwnShop(query)) {
+            stream = stream.sorted(Comparator.comparing(ListingRecord::soldOut));
+        }
+        return stream.toList();
+    }
+
+    private boolean inOwnShop(MarketQuery query) {
+        return query.shopId().isPresent() && query.shopId().equals(shopOf(query.viewer()).map(ShopRecord::shopId));
+    }
+
+    private static List<ListingGroup> group(List<ListingRecord> listings, Predicate<ListingRecord> oneOff) {
+        Map<GroupKey, Integer> candidates = new HashMap<>();
+        for (ListingRecord listing : listings) {
+            if (oneItemLeft(listing)) {
+                candidates.merge(GroupKey.of(listing), 1, Integer::sum);
+            }
+        }
+        List<List<ListingRecord>> groups = new ArrayList<>();
+        Map<GroupKey, List<ListingRecord>> variants = new HashMap<>();
+        for (ListingRecord listing : listings) {
+            GroupKey key = GroupKey.of(listing);
+            // Testing a listing decodes its item, so listings without a possible partner skip it.
+            if (!oneItemLeft(listing) || candidates.get(key) < 2 || !oneOff.test(listing)) {
+                groups.add(List.of(listing));
+                continue;
+            }
+            variants.computeIfAbsent(key, first -> {
+                List<ListingRecord> group = new ArrayList<>();
+                groups.add(group);
+                return group;
+            }).add(listing);
+        }
+        return groups.stream().map(ListingGroup::new).toList();
+    }
+
+    private static boolean oneItemLeft(ListingRecord listing) {
+        return listing.stock().orElse(0) == 1 && !listing.soldOut();
+    }
+
+    private record GroupKey(UUID shopId, String itemId, long price) {
+        static GroupKey of(ListingRecord listing) {
+            return new GroupKey(listing.shopId(), listing.item().itemId(), listing.price());
+        }
+    }
+
+    private static <T> Page<T> page(List<T> matches, MarketQuery query) {
         int pageCount = Math.max(1, (matches.size() + query.pageSize() - 1) / query.pageSize());
         int page = Math.clamp(query.page(), 0, pageCount - 1);
         int from = Math.min(matches.size(), page * query.pageSize());
