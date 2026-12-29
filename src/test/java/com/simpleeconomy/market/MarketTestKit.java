@@ -11,6 +11,8 @@ import com.simpleeconomy.inventory.ItemKey;
 import com.simpleeconomy.storage.DbExecutor;
 import com.simpleeconomy.storage.StorageException;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -22,7 +24,9 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -39,11 +43,15 @@ final class MarketTestKit implements AutoCloseable {
     final MarketService market;
 
     MarketTestKit(Path dir) throws StorageException {
+        this(dir, item -> false);
+    }
+
+    MarketTestKit(Path dir, Predicate<ItemKey> singleStack) throws StorageException {
         db = DbExecutor.open(dir.resolve("economy.sqlite"), config.get().storage(), Runnable::run, clock);
         economy = new EconomyService(db, config::get, clock);
         economy.start();
         handoffs = new HandoffService(db, Runnable::run, clock, event -> {});
-        market = new MarketService(db, economy, handoffs, config::get, clock, events::add);
+        market = new MarketService(db, economy, handoffs, config::get, clock, events::add, singleStack);
         market.start();
     }
 
@@ -111,6 +119,17 @@ final class MarketTestKit implements AutoCloseable {
     long inbox(UUID account, String source) throws StorageException {
         return count("SELECT COALESCE(SUM(quantity), 0) FROM inbox_items WHERE account_id = ? AND source = ? "
                 + "AND state = 'AVAILABLE'", account, source);
+    }
+
+    /** Copies the database with its write-ahead log, as a crash at this moment would leave them. */
+    static Path copyDatabase(Path from, Path to) throws IOException {
+        Files.createDirectories(to);
+        try (Stream<Path> files = Files.list(from)) {
+            for (Path file : files.filter(file -> file.getFileName().toString().matches("economy\\.sqlite(-wal)?")).toList()) {
+                Files.copy(file, to.resolve(file.getFileName()));
+            }
+        }
+        return to;
     }
 
     void assertLedgerConsistent() throws StorageException {
