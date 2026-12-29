@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
@@ -33,6 +34,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -41,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Player listings of one unstackable item: they close with their item and never on anything else. */
+@Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MarketOneOffTest {
 
     private static final ItemKey DIAMOND = new ItemKey("minecraft:diamond", "{count:1,id:\"minecraft:diamond\"}", 3955);
@@ -417,10 +420,13 @@ class MarketOneOffTest {
     void aRestockThatEndsAtAOneOffReturnsTheTakenItem() throws Exception {
         ListingRecord bulk = list(sword, 2);
         seller.give(sword, 1);
-        seller.duringTake = () -> value(market.withdrawStock(sellerId, bulk.listingId(), 1));
+        AtomicReference<CompletableFuture<MarketResult<ListingRecord>>> withdrawal = new AtomicReference<>();
+        // Only queued: this hook runs on the writer thread, so waiting here would never end.
+        seller.duringTake = () -> withdrawal.set(market.withdrawStock(sellerId, bulk.listingId(), 1));
 
         assertEquals(MarketStatus.INVALID, market.restock(seller, bulk.listingId(), 1).join().status());
 
+        value(withdrawal.get());
         assertEquals(OptionalLong.of(1), stored(bulk).stock());
         assertEquals(0, seller.count(sword));
         assertEquals(1, kit.inbox(sellerId, "HANDOFF_RETURN"));

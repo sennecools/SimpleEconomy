@@ -2,6 +2,7 @@ package com.simpleeconomy.market;
 
 import com.simpleeconomy.inventory.ItemKey;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What one market icon stands for and where it is. A listing's name says which one it is. */
+@Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MarketGroupTest {
 
     private static final long NOW = 1_000_000;
