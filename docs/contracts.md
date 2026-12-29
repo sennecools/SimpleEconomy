@@ -877,9 +877,11 @@ rows are ignored and kept.
 ```java
 public final class MarketService {
     public MarketService(DbExecutor db, EconomyService economy, HandoffService handoffs, Supplier<EconomyConfig> config,
-                         Clock clock, Consumer<MarketEvent> events);
-    public void start() throws StorageException;
+                         Clock clock, Consumer<MarketEvent> events, Predicate<ItemKey> singleStack);
+    // The same without singleStack treats every item as stackable: nothing is a one-off.
+    public void start() throws StorageException;          // closes exhausted one-offs, then loads
     public MarketView view();
+    public boolean isOneOff(ListingRecord listing);       // 2.5.0
     public CompletableFuture<MarketResult<ShopRecord>> openShop(UUID owner, String name);          // idempotent create
     public CompletableFuture<MarketResult<ShopRecord>> renameShop(UUID owner, String name);
     public CompletableFuture<MarketResult<ShopRecord>> buyExtraSlot(UUID owner, UUID requestId);
@@ -912,6 +914,7 @@ public final class MarketService {
 }
 public interface MarketView {
     Page<ListingRecord> search(MarketQuery query);
+    Page<ListingGroup> searchGroups(MarketQuery query, Predicate<ListingRecord> oneOff);   // 2.5.0
     Optional<ShopRecord> shop(UUID shopId);
     Optional<ShopRecord> shopOf(UUID owner);
     List<ShopRecord> shops();
@@ -922,7 +925,12 @@ public interface MarketView {
     Set<UUID> favorites(UUID player);
 }
 public record MarketQuery(UUID viewer, Optional<MarketCategory> category, String search, MarketSort sort,
-        Optional<UUID> shopId, boolean favoritesOnly, int page, int pageSize)
+        Optional<UUID> shopId, boolean favoritesOnly, boolean featuredOnly, int page, int pageSize)   // without featuredOnly: false
+public record ListingGroup(List<ListingRecord> listings) {   // never empty
+    public ListingRecord lead();                          // first in search order
+    public boolean hasVariants();                         // more than one listing
+    public OptionalLong stock();                          // sum over the listings; empty = unlimited
+}
 public record Page<T>(List<T> items, int page, int pageCount)
 public record ShopRecord(UUID shopId, ShopKind kind, Optional<UUID> owner, String name, String description, int extraSlots,
         long createdAt, long updatedAt)
@@ -999,6 +1007,24 @@ Rules:
   → items consumed. Key `market:buyback:<handoffId>`.
 - Search: case-insensitive substring of `displayName` or `itemId`; favorites filter uses `favorite_shops`; featured first
   within `NEWEST`. Admin operations trust the caller to have checked `Permissions.ADMIN_SHOP`.
+- Search order (2.5.0): sold out listings come last in every sort, except when `shopId` is the viewer's own shop.
+  `featuredOnly` ignores `sort`: the longest featured first, then the sold out ones.
+
+**One-offs (2.5.0).** A listing is a one-off when all of these hold: player shop, `bundleSize` 1, no buyback,
+`stock + totalSold <= 1`, and `singleStack` matches its item. The rule reads only the current row; no column marks it.
+- `singleStack` is `ui.SingleStackItems`: it decodes the item with the server's registries and compares the max stack size
+  with 1. An item that cannot be decoded, such as one of a removed mod, does not match. It also runs on the writer thread.
+- Buying or withdrawing the item sets `state = REMOVED` and raises `revision` in the same tx. The replay check of
+  `purchase` comes first, so a repeated request still answers `SUCCESS`. A later buyer gets `STALE_TERMS`.
+- `restock` and a `bundleSize` above 1 answer `INVALID`. A restock that finds a one-off only in the tx returns the taken
+  items to the inbox. Price changes, featuring and removing work as before.
+- Several identical unstackable items in one listing are an ordinary listing. Limit: because only the row counts, such a
+  listing becomes a one-off when withdrawals bring `stock + totalSold` down to 1 or less.
+- `start()` closes every `ACTIVE` one-off with stock 0 and logs how many. It changes only `state` and `revision` of those
+  rows: no items, coins, inbox rows or stored item text. Running it again changes nothing. There is no migration.
+- `searchGroups` filters and sorts first, then puts available one-offs with the same shop, item id and price in one group at
+  the place of the first, and only then makes pages. Every listing keeps its own record, price and purchase. The viewer's
+  own shop is never grouped, and `listingsOf` is unchanged.
 
 ## 12. UI — `com.simpleeconomy.ui` (MC; vanilla containers only, no client mod, no mixins)
 
@@ -1089,6 +1115,8 @@ confirm) has these lines after the item's own lore, in this order:
 | Stock, in items | `Stock: 28`, `Stock: 0`, `Stock: Unlimited` | the same |
 | Only if 0 < stock < size | - | `Sold out: 12 left, a purchase needs 16` |
 | Only with buyback | `Buys at: 1 coin` | `Buys at: 1 coin per item` |
+| Only on a group (2.5.0) | `Variants: 3` | - |
+| Only on a one-off (2.5.0) | `Sold one at a time` | - |
 | Then as before | `Shop: `, `Sold: `, `Featured`, `Click to ...` | the same |
 
 - Amount: the icon count is `bundleSize` if that fits the item's max stack size, else 1. It is never stock and never
@@ -1122,6 +1150,29 @@ An option that is not possible is gray dye with the same name, its `Total:` and 
 `none in stock`, `at most 64 items at once`, `you need 5 coins more` or `the total is too large`. The buy confirm adds
 `Buying: 32 items (2 purchases)` (size 1: `Buying: 2 items`), `Total:` and `Balance:`.
 Servers up to 2.1.0 send `Buy N` with `Total:`, `Not enough stock for N` and `Buy custom amount`; there N is items.
+
+**One-offs, new in 2.5.0.** `Sold one at a time` after the price line of slot 4 marks a one-off in `Listing` and
+`Manage listing`. A slot that is not named here is empty.
+
+| Menu | Slots |
+|---|---|
+| Market and shop grids | One icon per group: the first listing's item, `Stock:` is the sum, `Featured` if one of them is |
+| `Choose a variant`, 6 rows | 0-35 one listing icon each, 45 `Previous page`, 46 `Back`, 49 `Balance: `, 53 `Next page` |
+| `Listing` | 10 `Buy 1 item` with `Total:`, or gray with its reason. No 11, 12, 13 |
+| `Manage listing` | 16 `Change price`, 19 `Withdraw 1 item`, 25, 27 and 34 as before. No 10-14, 18, 20-23 |
+| `Sell an item` | 13 `Items per purchase: 1` and 31 `Put in stock: 1 item`, both gray with `Unavailable: sold one at a time`. No 10, 11, 15, 16, 28, 29, 33-35 |
+
+- A click on a group opens `Choose a variant` if at least one of its listings still has the drawn id and revision. A click
+  on a variant or a single one-off opens that listing only if both are unchanged. Otherwise the player gets
+  `No longer available` in chat and the menu is drawn again. Other listings open with their current terms, as before.
+- In `Choose a variant` a stale listing becomes a barrier named `No longer available` in its own slot, so no other item
+  moves under the cursor.
+- After the item is bought or withdrawn, the player goes back to the menu before the listing.
+- `Sell an item` uses this layout when the chosen item does not stack and the player has at most one exact copy. Size and
+  stock go back to 1. With more exact copies it is the ordinary layout.
+- Better-UI 4.0.1 and older: the names above are ones it already reads, and it leaves out empty slots. The two new lines are
+  only in the tooltip, and `Choose a variant` has the ordinary menu layout. Adding stock shows `Not possible right now`.
+- An older server sends neither line nor `Choose a variant`; then every listing is ordinary.
 
 **`Manage listing`, 4 rows:** 16 `Change price`, lore `Now: 20 coins for 16 items` (size 1: `Now: 20 coins each`);
 18 `Items per purchase: 16`. Restock and withdraw count items.

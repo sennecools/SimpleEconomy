@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.5.0
+
+**Unique items in shops**
+
+- A sword, tool or other item that doesn't stack is now sold one at a time. When you have one of it, **Sell an item** only
+  asks for a price and category, and buyers get one **Buy 1 item** button.
+- The listing closes by itself when the item is sold or taken back, so it no longer uses a shop slot.
+- Several of these items with the same price in one shop share one icon in the marketplace. Click it to choose the one
+  you want. You see each item with its own enchantments and name.
+- If somebody else was faster, you get "No longer available" and never another item.
+- Do you have several exact copies? Then you can still sell them together in one listing and add more later.
+
+**Marketplace**
+
+- Sold out listings now come last in every sort order. In your own shop they stay in their normal place.
+
+**For server owners**
+
+- The first start closes old player listings of one unstackable item that are already sold out or empty. The log says how
+  many. Coins, items and inboxes are not changed. Admin shops and items of removed mods are left alone.
+- The database format is the same as in 2.4.0, so you can put the 2.4.0 JAR back. See
+  [Going back from 2.5.0 to 2.4.0](https://github.com/sennecools/SimpleEconomy/blob/master/README.md#going-back-from-250-to-240).
+- Your config keeps working and has no new settings.
+
 ## 2.4.0
 
 **Back up your world first.** The first start updates the database, and 2.3.0 and older cannot open it afterwards. If you

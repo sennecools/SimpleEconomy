@@ -95,6 +95,9 @@ Good to know:
 
 - A purchase is always the full amount. If 12 items are left and a purchase needs 16, the listing is sold out until the
   seller adds stock. The seller can still take the 12 items back.
+- An item that doesn't stack, such as an enchanted sword, is sold **one at a time**. Its listing closes when the item is sold
+  or taken back. In the marketplace, such items with the same price in one shop share one icon; click it to choose one.
+  If you have several exact copies, you can still sell them in one listing.
 - Buy orders and selling items back to an admin shop work **per item**, also when the listing sells 16 at a time.
 - Online sellers get a message when something sells. Quick sales in a row are combined. Sales made while the seller was
   offline are summed up in one message when they join.
@@ -491,6 +494,15 @@ python3 upgrade_data.py --database <world>/data/simpleeconomy/economy.sqlite
 
 With `--apply` and a stopped server it upgrades the database itself, after making a copy beside it. If one row is different,
 it takes everything back.
+
+### Going back from 2.5.0 to 2.4.0
+
+Stop the server, put the 2.4.0 JAR back and start again. Both versions use the same database, so nothing is lost and you
+need no script. The sold out listings that 2.5.0 closed stay closed. They held no items or coins, so sellers can simply list
+again.
+
+To undo those closed listings too, you need a copy of the **whole world folder** made with the server stopped, before the
+update. Restoring it undoes everything players did since then, so only do this right after the update.
 
 ### Going back from 2.4.0 to 2.3.0
 
