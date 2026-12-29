@@ -4,6 +4,7 @@ import com.simpleeconomy.api.AccountSnapshot;
 import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.inventory.ItemKey;
 import com.simpleeconomy.inventory.ItemLine;
+import com.simpleeconomy.market.ListingGroup;
 import com.simpleeconomy.market.ListingRecord;
 import com.simpleeconomy.market.MarketCategory;
 import com.simpleeconomy.market.MarketStatus;
@@ -26,6 +27,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -70,15 +72,53 @@ final class ShopUi {
     }
 
     static ItemStack listingIcon(EconomyRuntime runtime, ServerPlayer player, ListingRecord listing, List<Component> details) {
-        ListingText terms = listingText(runtime, listing);
+        return listingIcon(runtime, player, new ListingGroup(List.of(listing)), details);
+    }
+
+    /** Shows the lead of the group with the stock of the whole group. */
+    static ItemStack listingIcon(EconomyRuntime runtime, ServerPlayer player, ListingGroup group, List<Component> details) {
+        ListingRecord listing = group.lead();
+        ListingText terms = draftText(runtime, listing.price(), listing.bundleSize(), group.stock());
         List<Component> lore = new ArrayList<>();
         lore.add(text(terms.priceLine(), ChatFormatting.GOLD));
         lore.add(text(terms.perPurchaseLine(), ChatFormatting.WHITE));
         lore.add(text(terms.stockLine(), terms.soldOut() ? ChatFormatting.RED : ChatFormatting.GRAY));
         terms.restLine().ifPresent(line -> lore.add(text(line, ChatFormatting.RED)));
         listing.buybackUnitPrice().ifPresent(price -> lore.add(text(terms.buybackLine(price), ChatFormatting.GREEN)));
+        if (group.hasVariants()) {
+            lore.add(text(ListingText.variantsLine(group.listings().size()), ChatFormatting.AQUA));
+        }
+        if (runtime.market().isOneOff(listing)) {
+            lore.add(text(ListingText.ONE_OFF_LINE, ChatFormatting.GRAY));
+        }
         lore.addAll(details);
         return bundleIcon(player, listing.item(), listing.displayName(), terms, lore);
+    }
+
+    static ItemStack marketIcon(EconomyRuntime runtime, ServerPlayer player, ListingGroup group) {
+        List<Component> details = new ArrayList<>();
+        runtime.market().view().shop(group.lead().shopId()).ifPresent(shop -> details.add(
+                text("Shop: " + shop.name() + " (" + seller(runtime, shop) + ")", ChatFormatting.GRAY)));
+        if (group.listings().stream().anyMatch(listing -> featured(runtime, listing))) {
+            details.add(text("Featured", ChatFormatting.LIGHT_PURPLE));
+        }
+        details.add(text("Click to view", ChatFormatting.YELLOW));
+        return listingIcon(runtime, player, group, details);
+    }
+
+    /** The current record of a drawn listing, or empty once it is gone or its terms changed. */
+    static Optional<ListingRecord> unchanged(EconomyRuntime runtime, ListingRecord drawn) {
+        return runtime.market().view().listing(drawn.listingId()).filter(latest -> latest.revision() == drawn.revision());
+    }
+
+    static Component noLongerAvailable() {
+        return text("No longer available", ChatFormatting.RED);
+    }
+
+    static ShopView listingScreen(EconomyRuntime runtime, ServerPlayer player, ListingRecord listing, Runnable back) {
+        boolean own = runtime.market().view().shop(listing.shopId()).filter(shop -> owns(shop, player.getUUID())).isPresent();
+        return own ? new ShopListingScreen(player, listing.listingId(), back)
+                : new MarketListingScreen(player, listing.listingId(), back);
     }
 
     static ItemStack bundleIcon(ServerPlayer player, ItemKey key, String name, ListingText terms, List<Component> lore) {

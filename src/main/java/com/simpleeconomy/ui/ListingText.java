@@ -12,6 +12,7 @@ import java.util.function.LongFunction;
 
 /** The words for the terms of one listing. Stock counts items; a price of 0 means not chosen yet. */
 record ListingText(LongFunction<String> money, long price, long bundleSize, OptionalLong stock, long maxItems) {
+    static final String ONE_OFF_LINE = "Sold one at a time";
     private static final String UNAVAILABLE = "Unavailable: ";
 
     ListingText {
@@ -32,6 +33,10 @@ record ListingText(LongFunction<String> money, long price, long bundleSize, Opti
 
     static String itemCount(long items) {
         return count(BigInteger.valueOf(items), "item");
+    }
+
+    static String variantsLine(int variants) {
+        return "Variants: " + variants;
     }
 
     OptionalLong purchasesLeft() {

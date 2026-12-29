@@ -2,7 +2,7 @@ package com.simpleeconomy.ui;
 
 import com.simpleeconomy.command.EconomyRuntime;
 import com.simpleeconomy.command.Permissions;
-import com.simpleeconomy.market.ListingRecord;
+import com.simpleeconomy.market.ListingGroup;
 import com.simpleeconomy.market.MarketCategory;
 import com.simpleeconomy.market.MarketQuery;
 import com.simpleeconomy.market.MarketSort;
@@ -13,12 +13,8 @@ import com.simpleeconomy.market.ShopRecord;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -71,11 +67,12 @@ public final class MarketScreen extends ShopView {
     @Override
     void render(EconomyRuntime runtime) {
         MarketView view = runtime.market().view();
-        Page<ListingRecord> result = listings(runtime, view);
+        Page<ListingGroup> result = view.searchGroups(new MarketQuery(player.getUUID(), category, search, sort, shopId,
+                favoritesOnly, featuredOnly, page, PAGE_SIZE), runtime.market()::isOneOff);
         page = result.page();
         for (int slot = 0; slot < result.items().size() && slot < PAGE_SIZE; slot++) {
-            ListingRecord listing = result.items().get(slot);
-            button(slot, icon(runtime, view, listing), click -> openListing(listing.listingId()));
+            ListingGroup group = result.items().get(slot);
+            button(slot, ShopUi.marketIcon(runtime, player, group), click -> open(group));
         }
         if (result.items().isEmpty()) {
             set(13, ShopUi.button(Items.BARRIER, ShopUi.text("No listings found", ChatFormatting.RED)));
@@ -167,45 +164,16 @@ public final class MarketScreen extends ShopView {
                         })));
     }
 
-    private Page<ListingRecord> listings(EconomyRuntime runtime, MarketView view) {
-        if (!featuredOnly) {
-            return view.search(new MarketQuery(player.getUUID(), category, search, sort, shopId, favoritesOnly,
-                    page, PAGE_SIZE));
-        }
-        String needle = search.toLowerCase(Locale.ROOT);
-        List<ListingRecord> matches = new ArrayList<>(view.featured(runtime.clock().millis()));
-        matches.removeIf(listing -> category.filter(c -> c != listing.category()).isPresent()
-                || shopId.filter(id -> !id.equals(listing.shopId())).isPresent()
-                || favoritesOnly && !view.favorites(player.getUUID()).contains(listing.shopId())
-                || !listing.displayName().toLowerCase(Locale.ROOT).contains(needle)
-                && !listing.item().itemId().toLowerCase(Locale.ROOT).contains(needle));
-        int pages = pageCount(matches.size(), PAGE_SIZE);
-        int clamped = Math.max(0, Math.min(page, pages - 1));
-        return new Page<>(pageOf(matches, clamped, PAGE_SIZE), clamped, pages);
-    }
-
-    private ItemStack icon(EconomyRuntime runtime, MarketView view, ListingRecord listing) {
-        List<Component> details = new ArrayList<>();
-        view.shop(listing.shopId()).ifPresent(shop -> details.add(ShopUi.text(
-                "Shop: " + shop.name() + " (" + ShopUi.seller(runtime, shop) + ")", ChatFormatting.GRAY)));
-        if (ShopUi.featured(runtime, listing)) {
-            details.add(ShopUi.text("Featured", ChatFormatting.LIGHT_PURPLE));
-        }
-        details.add(ShopUi.text("Click to view", ChatFormatting.YELLOW));
-        return ShopUi.listingIcon(runtime, player, listing, details);
-    }
-
-    private void openListing(UUID listingId) {
+    private void open(ListingGroup drawn) {
         EconomyRuntime.current().ifPresent(runtime -> {
-            MarketView view = runtime.market().view();
-            boolean own = view.listing(listingId)
-                    .flatMap(listing -> view.shop(listing.shopId()))
-                    .filter(shop -> ShopUi.owns(shop, player.getUUID()))
-                    .isPresent();
-            if (own) {
-                new ShopListingScreen(player, listingId, this::show).show();
+            boolean gone = drawn.listings().stream().allMatch(listing -> ShopUi.unchanged(runtime, listing).isEmpty());
+            if (gone && runtime.market().isOneOff(drawn.lead())) {
+                Feedback.error(player, ShopUi.noLongerAvailable());
+                refresh();
+            } else if (drawn.hasVariants()) {
+                new MarketVariantsScreen(player, drawn, this::show).show();
             } else {
-                new MarketListingScreen(player, listingId, this::show).show();
+                ShopUi.listingScreen(runtime, player, drawn.lead(), this::show).show();
             }
         });
     }
