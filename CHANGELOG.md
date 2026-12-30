@@ -7,6 +7,8 @@
 - With Better-UI 4.2.0 or newer, news slides in at the top right: an item sold, a buy order filled, new items in your
   inbox, your daily reward, and trade, game and coinflip invitations. A chat line stays where you have to click it or may
   want to read it again.
+- Invitation notices can be answered with **Y** to accept or **N** to decline, keys you can change in Controls. An answer
+  that costs coins first opens the confirm screen.
 - Sales now read `+ Sold 16x Ender Pearl for 180 coins` in colour. Hover over the line to see who bought it.
 - Every filled buy order also keeps its own coloured chat line that opens your inbox when clicked.
 - Without Better-UI, new inbox items are such a chat line too. Purchases, trades and withdrawals no longer add an extra
