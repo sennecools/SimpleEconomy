@@ -65,7 +65,7 @@ public final class HandoffService {
         Objects.requireNonNull(sourceRef, "sourceRef");
         UUID inboxId = UUID.randomUUID();
         insertInbox(tx, inboxId, account, line, source, sourceRef);
-        publishAdded(tx, account, 1);
+        publishAdded(tx, account, 1, source);
         return inboxId;
     }
 
@@ -339,7 +339,7 @@ public final class HandoffService {
             insertInbox(tx, exchange.inboxId(receiver, i), receiver.account, merged.get(i), InboxSource.HANDOFF_RETURN, exchange.reference());
         }
         if (!merged.isEmpty()) {
-            publishAdded(tx, receiver.account, merged.size());
+            publishAdded(tx, receiver.account, merged.size(), InboxSource.HANDOFF_RETURN);
         }
     }
 
@@ -750,7 +750,7 @@ public final class HandoffService {
             insertInbox(tx, returnInboxId(handoffId, i), account, lines.get(i), InboxSource.HANDOFF_RETURN, handoffId.toString());
         }
         if (!lines.isEmpty()) {
-            publishAdded(tx, account, lines.size());
+            publishAdded(tx, account, lines.size(), InboxSource.HANDOFF_RETURN);
         }
     }
 
@@ -895,10 +895,10 @@ public final class HandoffService {
         }
     }
 
-    private void publishAdded(Tx tx, UUID account, int lines) {
+    private void publishAdded(Tx tx, UUID account, int lines, InboxSource source) {
         tx.afterCommit(() -> mainThread.execute(() -> {
             try {
-                events.accept(new InboxEvent.ItemsAdded(account, lines));
+                events.accept(new InboxEvent.ItemsAdded(account, lines, source));
             } catch (RuntimeException e) {
                 LOG.error("Inbox event listener failed", e);
             }

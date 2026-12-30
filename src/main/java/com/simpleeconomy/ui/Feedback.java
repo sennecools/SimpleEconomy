@@ -19,7 +19,7 @@ public final class Feedback {
 
     public static void success(ServerPlayer p, Component msg) {
         p.sendSystemMessage(Component.empty().withStyle(ChatFormatting.GREEN).append(msg));
-        chime(p);
+        play(p, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.2f);
     }
 
     public static void error(ServerPlayer p, Component msg) {
@@ -49,11 +49,6 @@ public final class Feedback {
         Style tipped = style.withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover));
         return command == null ? tipped : tipped.withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command));
         //?}
-    }
-
-    /** The sound of {@link #success} for news that is shown without a chat line. */
-    public static void chime(ServerPlayer p) {
-        play(p, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.2f);
     }
 
     public static Component button(String label, String command, String hover, ChatFormatting color) {

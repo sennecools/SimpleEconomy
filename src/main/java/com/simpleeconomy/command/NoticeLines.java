@@ -12,9 +12,10 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
+import java.util.Optional;
 import java.util.function.LongFunction;
 
-/** The coloured chat lines and the notice texts; Better-UI draws icons where a part carries an insertion. */
+/** The coloured chat lines and the notice texts; icon markers are insertions, which vanilla would type on a Shift-click. */
 final class NoticeLines {
 
     static final String ICON = "betterui:icon:";
@@ -37,9 +38,13 @@ final class NoticeLines {
             if (snbt.length() <= MAX_ICON_SNBT) {
                 return snbt;
             }
-        } catch (ItemDecodeException broken) {
+        } catch (ItemDecodeException | RuntimeException broken) {
             SimpleEconomy.LOGGER.warn("Could not read {} for its icon", key.itemId(), broken);
         }
+        return plainIcon(key);
+    }
+
+    static String plainIcon(ItemKey key) {
         return "{count:1,id:\"" + key.itemId() + "\"}";
     }
 
@@ -49,7 +54,7 @@ final class NoticeLines {
         return card;
     }
 
-    static Component sale(SaleNotice sale, LongFunction<String> money, String icon) {
+    static Component sale(SaleNotice sale, LongFunction<String> money, Optional<String> icon) {
         MutableComponent details = Component.literal(sale.items() + "x " + sale.displayName())
                 .withStyle(style -> style.withColor(ITEM))
                 .append(Component.literal("\nBought by " + sale.buyerName().orElse("someone")
@@ -57,33 +62,36 @@ final class NoticeLines {
                         .withStyle(ChatFormatting.WHITE))
                 .append(Component.literal("\nYou got " + money.apply(sale.income()))
                         .withStyle(style -> style.withColor(GOLD)));
-        return line(prefix()
+        return line(prefix(icon.isPresent())
                 .append(green("Sold "))
                 .append(items(sale.items(), sale.displayName(), icon))
                 .append(green(" for "))
                 .append(Component.literal(money.apply(sale.income()))
-                        .withStyle(style -> style.withColor(GOLD).withInsertion(ICON + COIN))), details, null);
+                        .withStyle(style -> style.withColor(GOLD)
+                                .withInsertion(icon.isPresent() ? ICON + COIN : null))), details, null);
     }
 
-    static Component orderFilled(long quantity, String name, String icon) {
-        return line(prefix().append(green("Buy order filled: ")).append(items(quantity, name, icon)),
+    static Component orderFilled(long quantity, String name, Optional<String> icon) {
+        return line(prefix(icon.isPresent()).append(green("Buy order filled: ")).append(items(quantity, name, icon)),
                 Component.literal("Collect it in /inbox\nClick to open your inbox"), "/inbox");
     }
 
     static Component inbox() {
-        return line(prefix().append(green("New items in your /inbox")),
+        return line(prefix(false).append(green("New items in your /inbox")),
                 Component.literal("Click to open your inbox"), "/inbox");
     }
 
-    private static MutableComponent prefix() {
+    private static MutableComponent prefix(boolean icon) {
         return Component.empty().append(Component.literal("+ ")
-                .withStyle(style -> style.withColor(GREEN).withBold(true).withInsertion(ICON_INSTEAD + EMERALD)));
+                .withStyle(style -> style.withColor(GREEN).withBold(true)
+                        .withInsertion(icon ? ICON_INSTEAD + EMERALD : null)));
     }
 
-    private static Component items(long quantity, String name, String icon) {
+    private static Component items(long quantity, String name, Optional<String> icon) {
         return Component.empty()
                 .append(Component.literal(quantity + "x ").withStyle(ChatFormatting.WHITE))
-                .append(Component.literal(name).withStyle(style -> style.withColor(ITEM).withInsertion(ICON + icon)));
+                .append(Component.literal(name).withStyle(style -> style.withColor(ITEM)
+                        .withInsertion(icon.map(ICON::concat).orElse(null))));
     }
 
     private static Component green(String text) {

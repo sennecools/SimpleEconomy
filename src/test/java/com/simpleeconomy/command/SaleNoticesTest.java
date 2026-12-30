@@ -53,6 +53,11 @@ class SaleNoticesTest {
         private final List<UUID> claims = new ArrayList<>();
         private final List<List<SaleNotice>> restores = new ArrayList<>();
         private final List<SaleNotice> shown = new ArrayList<>();
+        private final List<String> icons = new ArrayList<>();
+        private final List<Component> lines = new ArrayList<>();
+        private boolean draws = true;
+        private RuntimeException iconFailure;
+        private RuntimeException showFailure;
         private RuntimeException claimFailure;
 
         @Override
@@ -71,15 +76,24 @@ class SaleNoticesTest {
         @Override
         public void tell(UUID seller, Component message) {
             told.add(new Told(seller, message.getString()));
+            lines.add(message);
         }
 
         @Override
-        public void show(UUID seller, SaleNotice sale) {
+        public boolean show(UUID seller, SaleNotice sale, String icon) {
+            if (showFailure != null) {
+                throw showFailure;
+            }
             shown.add(sale);
+            icons.add(icon);
+            return draws;
         }
 
         @Override
         public String icon(ItemKey item) {
+            if (iconFailure != null) {
+                throw iconFailure;
+            }
             return item.itemId();
         }
 
@@ -627,17 +641,11 @@ class SaleNoticesTest {
 
     @Test
     void aSaleLineMarksItsIconsAndKeepsTheBuyerInTheHover() {
-        Component line = SaleNotices.news(List.of(notice(null, "Oak Log", 2, 16, 19)), MONEY, ItemKey::itemId);
-        List<String> insertions = new ArrayList<>();
-        line.visit((style, part) -> {
-            if (style.getInsertion() != null) {
-                insertions.add(style.getInsertion() + "|" + part);
-            }
-            return Optional.empty();
-        }, Style.EMPTY);
+        Component line = SaleNotices.news(List.of(notice(null, "Oak Log", 2, 16, 19)), MONEY,
+                List.of(Optional.of("minecraft:stone")));
 
         assertEquals(List.of("betterui:icon-instead:{count:1,id:\"minecraft:emerald\"}|+ ",
-                "betterui:icon:minecraft:stone|Oak Log", "betterui:icon:coin|19 coins"), insertions);
+                "betterui:icon:minecraft:stone|Oak Log", "betterui:icon:coin|19 coins"), insertions(line));
         assertTrue(line.getSiblings().get(0).getStyle().getHoverEvent().toString()
                 .contains("Bought by someone in 2 purchases"));
     }
@@ -662,7 +670,55 @@ class SaleNoticesTest {
     }
 
     private static String news(List<SaleNotice> rows) {
-        return SaleNotices.news(rows, MONEY, ItemKey::itemId).getString();
+        return SaleNotices.news(rows, MONEY, rows.stream().map(row -> Optional.of("icon")).toList()).getString();
+    }
+
+    static List<String> insertions(Component line) {
+        List<String> insertions = new ArrayList<>();
+        line.visit((style, part) -> {
+            if (style.getInsertion() != null) {
+                insertions.add(style.getInsertion() + "|" + part);
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        return insertions;
+    }
+
+    @Test
+    void aClientThatShowsNoNoticeGetsTheSameLineWithoutMarkers() {
+        host.draws = false;
+        host.online.add(seller);
+        sale(seller, OAK);
+
+        ticks(1);
+
+        assertTold(OAK_NEWS);
+        assertEquals(List.of(), insertions(host.lines.getFirst()));
+    }
+
+    @Test
+    void aBrokenIconStillTellsTheClaimedSaleWithThePlainItem() {
+        host.iconFailure = new IllegalStateException("broken component");
+        host.online.add(seller);
+        sale(seller, OAK);
+
+        ticks(1);
+
+        assertTold(OAK_NEWS);
+        assertEquals(List.of("{count:1,id:\"minecraft:stone\"}"), host.icons);
+        assertStored();
+    }
+
+    @Test
+    void aBrokenNoticeStillTellsTheClaimedSaleWithoutMarkers() {
+        host.showFailure = new IllegalStateException("broken notice");
+        host.online.add(seller);
+        sale(seller, OAK);
+
+        ticks(1);
+
+        assertTold(OAK_NEWS);
+        assertEquals(List.of(), insertions(host.lines.getFirst()));
     }
 
     @Test

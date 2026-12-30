@@ -18,10 +18,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
@@ -42,8 +42,8 @@ final class SaleNotices {
 
         void tell(UUID seller, Component message);
 
-        /** Also shows one sale as a notice, for a player whose client draws them. */
-        void show(UUID seller, SaleNotice sale);
+        /** Also shows one sale as a notice; false for a player whose client does not draw them. */
+        boolean show(UUID seller, SaleNotice sale, String icon);
 
         /** The item as the chat line and the notice name it for their icon. */
         String icon(ItemKey item);
@@ -93,12 +93,12 @@ final class SaleNotices {
             }
 
             @Override
-            public void show(UUID seller, SaleNotice sale) {
+            public boolean show(UUID seller, SaleNotice sale, String icon) {
                 JsonObject card = NoticeLines.card(sale.items() + "x " + sale.displayName() + " to "
                         + sale.buyerName().orElse("someone"));
                 card.addProperty("money", money.apply(sale.income()));
-                card.addProperty("item", icon(sale.item()));
-                NoticePreferences.show(server.getPlayerList().getPlayer(seller), NoticePreferences.SALES, card);
+                card.addProperty("item", icon);
+                return NoticePreferences.show(server.getPlayerList().getPlayer(seller), NoticePreferences.SALES, card);
             }
 
             @Override
@@ -188,9 +188,28 @@ final class SaleNotices {
             if (afterJoin) {
                 host.tell(id, Component.literal(summary(notices, money)));
             } else {
-                host.tell(id, news(notices, money, host::icon));
-                shown(notices).forEach(sale -> host.show(id, sale));
+                host.tell(id, news(notices, money, shown(notices).stream().map(sale -> show(id, sale)).toList()));
             }
+        }
+    }
+
+    /** The icon for the chat line when the notice was shown. A claimed sale is only told once, so a failure here must not stop it. */
+    private Optional<String> show(UUID id, SaleNotice sale) {
+        try {
+            String icon = icon(sale.item());
+            return host.show(id, sale, icon) ? Optional.of(icon) : Optional.empty();
+        } catch (RuntimeException broken) {
+            SimpleEconomy.LOGGER.warn("Could not show a sale of {} as a notice", id, broken);
+            return Optional.empty();
+        }
+    }
+
+    private String icon(ItemKey item) {
+        try {
+            return host.icon(item);
+        } catch (RuntimeException broken) {
+            SimpleEconomy.LOGGER.warn("Could not make the icon of {}", item.itemId(), broken);
+            return NoticeLines.plainIcon(item);
         }
     }
 
@@ -208,13 +227,14 @@ final class SaleNotices {
         }, nextTick);
     }
 
-    static Component news(List<SaleNotice> notices, LongFunction<String> money, Function<ItemKey, String> icons) {
+    /** Takes one icon per shown row, empty where the client draws none. */
+    static Component news(List<SaleNotice> notices, LongFunction<String> money, List<Optional<String>> icons) {
         MutableComponent news = Component.empty();
-        for (SaleNotice notice : shown(notices)) {
-            if (!news.getSiblings().isEmpty()) {
+        for (int row = 0; row < shown(notices).size(); row++) {
+            if (row > 0) {
                 news.append("\n");
             }
-            news.append(NoticeLines.sale(notice, money, icons.apply(notice.item())));
+            news.append(NoticeLines.sale(notices.get(row), money, icons.get(row)));
         }
         List<SaleNotice> rest = notices.subList(shown(notices).size(), notices.size());
         if (!rest.isEmpty()) {

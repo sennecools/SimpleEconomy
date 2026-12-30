@@ -8,7 +8,9 @@
   inbox, your daily reward, and trade, game and coinflip invitations. A chat line stays where you have to click it or may
   want to read it again.
 - Sales now read `+ Sold 16x Ender Pearl for 180 coins` in colour. Hover over the line to see who bought it.
-- Without Better-UI, a filled buy order and new inbox items are coloured chat lines that open your inbox when clicked.
+- Every filled buy order also keeps its own coloured chat line that opens your inbox when clicked.
+- Without Better-UI, new inbox items are such a chat line too. Purchases, trades and withdrawals no longer add an extra
+  inbox message, because they already tell you where your items are.
 - Sales that happened while you were away are still summed up in one line when you join.
 - Your config, database and older clients keep working.
 

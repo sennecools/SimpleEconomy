@@ -3,6 +3,7 @@ package com.simpleeconomy.command;
 import com.google.gson.JsonObject;
 import com.simpleeconomy.economy.EconomyService;
 import com.simpleeconomy.inventory.InboxEvent;
+import com.simpleeconomy.inventory.InboxSource;
 import com.simpleeconomy.market.MarketEvent;
 import com.simpleeconomy.rewards.CoinflipEvent;
 import com.simpleeconomy.rewards.CoinflipState;
@@ -12,9 +13,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Turns committed service events into player feedback on the server thread. */
 final class Notifications {
@@ -51,7 +54,9 @@ final class Notifications {
             switch (event) {
                 case MarketEvent.Sale sale -> saleNotices.sold(sale.seller());
                 case MarketEvent.BuyOrderFilled filled -> listening(filled.buyer(), NoticePreferences.ORDERS, player ->
-                        orderFilled(player, filled));
+                        orderFilled(filled, NoticeLines.icon(filled.item(), server.registryAccess()),
+                                card -> NoticePreferences.show(player, NoticePreferences.ORDERS, card),
+                                line -> Feedback.success(player, line)));
             }
         });
     }
@@ -59,22 +64,32 @@ final class Notifications {
     void inbox(InboxEvent event) {
         onServerThread(() -> {
             switch (event) {
-                case InboxEvent.ItemsAdded added -> listening(added.account(), NoticePreferences.INBOX,
-                        Notifications::itemsAdded);
+                case InboxEvent.ItemsAdded added -> listening(added.account(), NoticePreferences.INBOX, player -> {
+                    if (announced(added.source(), NoticePreferences.wants(player, NoticePreferences.ORDERS))) {
+                        itemsAdded(player);
+                    }
+                });
             }
         });
     }
 
-    private void orderFilled(ServerPlayer player, MarketEvent.BuyOrderFilled filled) {
-        String icon = NoticeLines.icon(filled.item(), server.registryAccess());
+    /** Whether the inbox notice is the only message about these items; the other sources are reported by who added them. */
+    static boolean announced(InboxSource source, boolean ordersWanted) {
+        return switch (source) {
+            case MARKET_PURCHASE, LISTING_WITHDRAW, HANDOFF_RETURN -> false;
+            case BUY_ORDER_FILL -> !ordersWanted;
+            case LISTING_REMOVED, LEGACY_IMPORT, ADMIN -> true;
+        };
+    }
+
+    /** Every fill keeps its own chat line, because the client joins equal notices into one. */
+    static void orderFilled(MarketEvent.BuyOrderFilled filled, String icon, Predicate<JsonObject> show,
+            Consumer<Component> tell) {
         JsonObject card = NoticeLines.card(filled.quantity() + "x " + filled.displayName());
         card.addProperty("item", icon);
         card.addProperty("hint", "Collect it in /inbox");
-        if (NoticePreferences.show(player, NoticePreferences.ORDERS, card)) {
-            Feedback.chime(player);
-        } else {
-            Feedback.success(player, NoticeLines.orderFilled(filled.quantity(), filled.displayName(), icon));
-        }
+        Optional<String> marker = show.test(card) ? Optional.of(icon) : Optional.empty();
+        tell.accept(NoticeLines.orderFilled(filled.quantity(), filled.displayName(), marker));
     }
 
     private static void itemsAdded(ServerPlayer player) {

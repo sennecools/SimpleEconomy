@@ -134,7 +134,8 @@ class HandoffServiceTest {
         assertEquals(SWORD, inbox.get(0).item());
         assertEquals(MISSING_MOD, inbox.get(1).item());
         assertEquals(InboxState.AVAILABLE, inbox.get(1).state());
-        assertEquals(List.of(new InboxEvent.ItemsAdded(player, 1), new InboxEvent.ItemsAdded(player, 1)), events);
+        assertEquals(List.of(new InboxEvent.ItemsAdded(player, 1, InboxSource.ADMIN),
+                new InboxEvent.ItemsAdded(player, 1, InboxSource.ADMIN)), events);
     }
 
     @Test
@@ -243,7 +244,7 @@ class HandoffServiceTest {
         assertEquals(2L, inboxUnits(SWORD));
         assertEquals(InboxSource.HANDOFF_RETURN, await(handoffs.inbox(player)).get(0).source());
         assertEquals(List.of("RETURNED_TO_INBOX"), journalStates());
-        assertEquals(List.of(new InboxEvent.ItemsAdded(player, 1)), events);
+        assertEquals(List.of(new InboxEvent.ItemsAdded(player, 1, InboxSource.HANDOFF_RETURN)), events);
     }
 
     @Test

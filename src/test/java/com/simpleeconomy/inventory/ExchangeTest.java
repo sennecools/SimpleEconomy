@@ -291,6 +291,7 @@ class ExchangeTest {
         EconomyService economy;
         HandoffService handoffs;
         Coins coins = new Coins(this, FIRST_PAYS, SECOND_PAYS, 0);
+        final List<InboxEvent> inboxEvents = new ArrayList<>();
         private long totalCoins;
 
         World(Offer offer) throws Exception {
@@ -308,7 +309,7 @@ class ExchangeTest {
             storage = new FaultyStorage(db);
             economy = new EconomyService(db, EconomyConfig::defaults, CLOCK);
             economy.start();
-            handoffs = new HandoffService(storage, Runnable::run, CLOCK, event -> { });
+            handoffs = new HandoffService(storage, Runnable::run, CLOCK, inboxEvents::add);
         }
 
         void account(UUID id, long amount) throws Exception {
@@ -585,6 +586,8 @@ class ExchangeTest {
         try (World world = new World(Offer.BOTH)) {
             ExchangeResult<String> result = world.run();
             assertEquals(List.of("5", "1"), world.rows("SELECT quantity FROM inbox_items WHERE account_id = ? ORDER BY rowid", world.second));
+            assertEquals(List.of(new InboxEvent.ItemsAdded(world.first, 1, InboxSource.HANDOFF_RETURN),
+                    new InboxEvent.ItemsAdded(world.second, 2, InboxSource.HANDOFF_RETURN)), world.inboxEvents);
             assertEquals(ClaimResult.Status.CLAIMED, await(world.handoffs.claim(world.secondPort, result.secondInbox())).status());
             assertEquals(5, world.secondPort.count(DIAMOND));
             assertEquals(1, world.secondPort.count(SWORD));

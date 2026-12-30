@@ -747,7 +747,7 @@ public record DepositResult<R>(DepositResult.Status status, Optional<R> value, L
 public record ClaimResult(ClaimResult.Status status, List<ItemLine> delivered, List<ItemLine> remaining)
     enum Status { CLAIMED, PARTIAL, NOTHING_TO_CLAIM, NO_SPACE, PLAYER_OFFLINE, IN_PROGRESS, PERSIST_FAILED, BUSY, UNAVAILABLE, FAILED }
 public record RecoveryReport(int committed, int aborted, int returnedToInbox, int markersCleared)
-public sealed interface InboxEvent { record ItemsAdded(UUID account, int lines) implements InboxEvent {} }
+public sealed interface InboxEvent { record ItemsAdded(UUID account, int lines, InboxSource source) implements InboxEvent {} }
 ```
 
 ### 10.2 Invariant and principle
@@ -1319,6 +1319,8 @@ Any exception: log ERROR, close what opened, no runtime. Commands still register
   `requests.disconnected` and `games.left`, all skipped when a quick rejoin already put a new player object in place.
   `trades.disconnected` always runs and compares the player object, so a quick rejoin still ends the trade of the old connection.
 - Events from services (`CoinflipEvent`, `MarketEvent`, `InboxEvent`) are wired to chat/ActionBar/animator here.
+- `InboxEvent.ItemsAdded` is announced only when nothing else tells the player: not for `MARKET_PURCHASE`,
+  `LISTING_WITHDRAW` and `HANDOFF_RETURN`, and for `BUY_ORDER_FILL` only when the player switched `shop.orders` off.
 - Sale notices (§11) have one path, claim then chat. `MarketEvent.Sale` only marks an online seller as due: now, or 5
   seconds after their last sale message. A join marks them due after 40 ticks. The server tick claims and sends; if the
   seller is gone by then, the claimed list is restored.
