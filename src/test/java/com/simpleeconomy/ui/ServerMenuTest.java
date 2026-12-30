@@ -16,11 +16,13 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 import static com.simpleeconomy.ui.MenuTestKit.assertGivesNothing;
 import static com.simpleeconomy.ui.MenuTestKit.assertStack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +38,16 @@ class ServerMenuTest {
     private TestPlayer player;
     private TestView view;
     private ServerMenu menu;
+
+    @Test
+    void aLateClickCannotReachADifferentCoinflip() {
+        CoinflipConfirmScreen.open(player, UUID.randomUUID());
+        int first = player.containerMenu.containerId;
+        ServerMenu.redraw(player);
+        assertEquals(first, player.containerMenu.containerId);
+        CoinflipConfirmScreen.open(player, UUID.randomUUID());
+        assertNotEquals(first, player.containerMenu.containerId);
+    }
 
     @BeforeAll
     static void bootstrapMinecraft() {

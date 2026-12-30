@@ -167,7 +167,8 @@ public final class ServerMenu extends ChestMenu {
 
     // Clicks still under way carry the old menu id, so they must not reach a confirmation with other terms.
     private boolean mayShow(MenuView next) {
-        return next == view || !(view instanceof ShopConfirmScreen || view instanceof TradeConfirmScreen);
+        return next == view || !(view instanceof ShopConfirmScreen || view instanceof TradeConfirmScreen
+                || view instanceof CoinflipConfirmScreen);
     }
 
     private void show(MenuView next) {
