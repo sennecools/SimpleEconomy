@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class RequestCommandsTest {
@@ -60,6 +61,32 @@ class RequestCommandsTest {
 
         assertEquals("Alex wants to trade", card.get("text").getAsString());
         assertEquals(request.id().toString(), card.get("requestId").getAsString());
+    }
+
+    @Test
+    void aGameCardTellsTheGameTheStakeAndTheRealTimes() {
+        ChatRequest request = new ChatRequest(UUID.randomUUID(), "connect4", ALEX, JADE, "stake=250", "wants to play.",
+                90_000);
+
+        JsonObject card = ChatRequests.details(NoticeLines.card("Alex wants to play"), request, 1_000_000, 30_000,
+                amount -> amount + " coins");
+
+        assertEquals("Alex wants to play", card.get("text").getAsString());
+        assertEquals("Connect four", card.get("game").getAsString());
+        assertEquals("250 coins", card.get("stake").getAsString());
+        assertEquals(1_000_000, card.get("createdAt").getAsLong());
+        assertEquals(1_000_000, card.get("sentAt").getAsLong());
+        assertEquals(1_060_000, card.get("expiresAt").getAsLong());
+    }
+
+    @Test
+    void aFreeGameIsFreeAndATradeNamesNoGame() {
+        JsonObject free = ChatRequests.details(new JsonObject(), request("connect4", "stake=0"), 0, 0, Long::toString);
+        JsonObject trade = ChatRequests.details(new JsonObject(), request("trade", ""), 0, 0, Long::toString);
+
+        assertEquals("Free", free.get("stake").getAsString());
+        assertFalse(trade.has("game"));
+        assertFalse(trade.has("stake"));
     }
 
     @Test

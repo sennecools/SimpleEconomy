@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.function.BiPredicate;
+import java.util.function.LongFunction;
 
 /** /coinflip: lobby, create, accept, review, decline and cancel. */
 final class CoinflipCommands {
@@ -144,10 +145,16 @@ final class CoinflipCommands {
                                 .append(CommandSupport.runLink("[Accept]", "/coinflip accept " + challenge.challengeId())
                                         .withStyle(ChatFormatting.GREEN)));
                     JsonObject card = ChatRequests.invitation(creator, creator.getScoreboardName() + " wants a coinflip");
-                    card.addProperty("money", stake);
-                    card.addProperty("requestId", challenge.challengeId().toString());
-                    NoticePreferences.show(target, NoticePreferences.COINFLIP_INVITE, card);
+                    NoticePreferences.show(target, NoticePreferences.COINFLIP_INVITE,
+                            details(card, challenge, runtime.clock().millis(), runtime.economy()::format));
                 });
+    }
+
+    static JsonObject details(JsonObject card, CoinflipChallenge challenge, long sentAt, LongFunction<String> money) {
+        card.addProperty("money", money.apply(challenge.stake()));
+        card.addProperty("requestId", challenge.challengeId().toString());
+        ChatRequests.game(card, "Coinflip", challenge.stake(), money);
+        return ChatRequests.timed(card, challenge.createdAt(), sentAt, challenge.expiresAt());
     }
 
     private static void accept(EconomyRuntime runtime, CommandSourceStack source, ServerPlayer player, String text) {

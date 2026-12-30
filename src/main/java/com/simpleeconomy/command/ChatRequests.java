@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.stream.Collectors;
 
 /** Requests between two players and every chat line about them; server thread only. */
@@ -39,8 +40,7 @@ public final class ChatRequests {
     ChatRequests(EconomyRuntime runtime) throws StorageException {
         this.runtime = runtime;
         mutes = new RequestMutes(runtime);
-        service = new ChatRequestService(() -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()),
-                id -> player(id).isPresent(), mutes::wants);
+        service = new ChatRequestService(ChatRequests::monotonicMillis, id -> player(id).isPresent(), mutes::wants);
     }
 
     /** The sender hears about decline, expiry and a target who left from here, so handlers do not repeat that. */
@@ -68,8 +68,10 @@ public final class ChatRequests {
             case SENT -> {
                 ChatRequest request = result.request().orElseThrow();
                 Feedback.info(target, line(request));
-                NoticePreferences.show(target, types.get(type).noticeKind(), answerable(invitation(sender,
-                        cardText(type, sender.getScoreboardName(), phrase)), request));
+                JsonObject card = answerable(invitation(sender, cardText(type, sender.getScoreboardName(), phrase)),
+                        request);
+                NoticePreferences.show(target, types.get(type).noticeKind(), details(card, request,
+                        runtime.clock().millis(), monotonicMillis(), runtime.economy()::format));
                 Feedback.success(sender, lines.sent());
             }
             case MATCHED -> answered(sender, result.answer().orElseThrow());
@@ -97,6 +99,29 @@ public final class ChatRequests {
     /** Lets the client answer this request from the notice itself. */
     static JsonObject answerable(JsonObject card, ChatRequest request) {
         card.addProperty("requestId", request.id().toString());
+        return card;
+    }
+
+    /** Only for a request that was just made, so it counts as created when its card is sent. */
+    static JsonObject details(JsonObject card, ChatRequest request, long sentAt, long monotonicNow,
+            LongFunction<String> money) {
+        if (request.type().equals(GameInvites.TYPE)) {
+            game(card, "Connect four", GameInvites.stake(request), money);
+        }
+        return timed(card, sentAt, sentAt, sentAt + request.expiresAtMillis() - monotonicNow);
+    }
+
+    static JsonObject game(JsonObject card, String game, long stake, LongFunction<String> money) {
+        card.addProperty("game", game);
+        card.addProperty("stake", stake == 0 ? "Free" : money.apply(stake));
+        return card;
+    }
+
+    /** All in server Unix milliseconds; the client counts down from the distance between them. */
+    static JsonObject timed(JsonObject card, long createdAt, long sentAt, long expiresAt) {
+        card.addProperty("createdAt", createdAt);
+        card.addProperty("sentAt", sentAt);
+        card.addProperty("expiresAt", expiresAt);
         return card;
     }
 
@@ -207,6 +232,10 @@ public final class ChatRequests {
 
     void stop() {
         service.stop();
+    }
+
+    private static long monotonicMillis() {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
     }
 
     static Component requestLine(String senderName, ChatRequest request) {

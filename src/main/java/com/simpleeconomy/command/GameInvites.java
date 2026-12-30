@@ -160,7 +160,7 @@ public final class GameInvites implements GameSessions.Invites {
         return plain.isEmpty() ? ifEmpty : plain;
     }
 
-    private static long stake(ChatRequest request) {
+    static long stake(ChatRequest request) {
         if (!request.terms().startsWith(STAKE)) {
             throw new IllegalArgumentException("Not the terms of a Connect four request: " + request.terms());
         }
