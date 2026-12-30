@@ -1,5 +1,6 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonObject;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.tree.CommandNode;
 import com.simpleeconomy.request.ChatRequest;
@@ -52,6 +53,35 @@ class RequestCommandsTest {
     }
 
     @Test
+    void theCardCarriesTheIdAndKeepsItsText() {
+        ChatRequest request = request("trade", "");
+
+        JsonObject card = ChatRequests.answerable(NoticeLines.card("Alex wants to trade"), request);
+
+        assertEquals("Alex wants to trade", card.get("text").getAsString());
+        assertEquals(request.id().toString(), card.get("requestId").getAsString());
+    }
+
+    @Test
+    void theKeyAcceptsOnlyWhatIsKnownToBeFree() {
+        assertEquals(ChatRequests.Review.ACCEPT, review(request("trade", "")));
+        assertEquals(ChatRequests.Review.ACCEPT, review(request("connect4", "stake=0")));
+        for (String terms : List.of("stake=1", "stake=100", "stake=-1", "stake=00", "stake=", "")) {
+            assertEquals(ChatRequests.Review.CONFIRM, review(request("connect4", terms)), terms);
+        }
+        assertEquals(ChatRequests.Review.CONFIRM, review(request("unknown", "stake=0")));
+    }
+
+    @Test
+    void theKeyDoesNothingForAnotherPlayerOrAClosedRequest() {
+        ChatRequest request = request("connect4", "stake=0");
+
+        assertEquals(ChatRequests.Review.GONE, ChatRequests.reviewOf(List.of(request), request.id(), ALEX));
+        assertEquals(ChatRequests.Review.GONE, ChatRequests.reviewOf(List.of(request), UUID.randomUUID(), JADE));
+        assertEquals(ChatRequests.Review.GONE, ChatRequests.reviewOf(List.of(), request.id(), JADE));
+    }
+
+    @Test
     void inviteBackShowsTheOpenRequest() {
         ChatRequestService service = new ChatRequestService(() -> 0, id -> true, (id, kind) -> true);
         service.register(new RequestType("game", "games.invite",
@@ -87,11 +117,19 @@ class RequestCommandsTest {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         RequestCommands.register(dispatcher);
 
-        for (String path : List.of("accept id", "decline id", "mute type", "unmute type")) {
+        for (String path : List.of("accept id", "review id", "decline id", "mute type", "unmute type")) {
             CommandNode<CommandSourceStack> node = dispatcher.findNode(List.of(("requests " + path).split(" ")));
             assertNotNull(node, path);
             assertNotNull(node.getCommand(), path);
         }
+    }
+
+    private static ChatRequest request(String type, String terms) {
+        return new ChatRequest(UUID.randomUUID(), type, ALEX, JADE, terms, "wants to play.", 1);
+    }
+
+    private static ChatRequests.Review review(ChatRequest request) {
+        return ChatRequests.reviewOf(List.of(request), request.id(), JADE);
     }
 
     private static List<String> commands(Component line) {

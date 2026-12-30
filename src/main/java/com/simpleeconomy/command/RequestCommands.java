@@ -41,6 +41,7 @@ final class RequestCommands {
     static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("requests")
                 .then(answer("accept", ChatRequests::accept))
+                .then(answer("review", ChatRequests::review))
                 .then(answer("decline", ChatRequests::decline))
                 .then(take("mute", false))
                 .then(take("unmute", true)));

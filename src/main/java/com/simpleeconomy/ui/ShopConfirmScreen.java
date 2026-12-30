@@ -13,7 +13,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-final class ShopConfirmScreen extends ShopView {
+class ShopConfirmScreen extends ShopView {
     private final UUID requestId = UUID.randomUUID();
     private final String heading;
     private final Optional<String> transaction;
@@ -50,6 +50,7 @@ final class ShopConfirmScreen extends ShopView {
             case "Feature listing?" -> "feature listing";
             case "Cancel buy order?" -> "cancel buy order";
             case "Remove listing?" -> "remove listing";
+            case RequestConfirmScreen.TITLE -> "accept";
             default -> throw new IllegalArgumentException("No transaction for: " + heading);
         };
     }

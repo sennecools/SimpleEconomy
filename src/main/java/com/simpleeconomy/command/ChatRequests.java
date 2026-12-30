@@ -11,6 +11,7 @@ import com.simpleeconomy.request.RequestType;
 import com.simpleeconomy.request.SendResult;
 import com.simpleeconomy.storage.StorageException;
 import com.simpleeconomy.ui.Feedback;
+import com.simpleeconomy.ui.RequestConfirmScreen;
 import com.simpleeconomy.ui.TradeSessions;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -65,9 +66,10 @@ public final class ChatRequests {
         SendResult result = service.send(type, sender.getUUID(), target.getUUID(), terms, phrase);
         switch (result.status()) {
             case SENT -> {
-                Feedback.info(target, line(result.request().orElseThrow()));
-                NoticePreferences.show(target, types.get(type).noticeKind(), invitation(sender,
-                        cardText(type, sender.getScoreboardName(), phrase)));
+                ChatRequest request = result.request().orElseThrow();
+                Feedback.info(target, line(request));
+                NoticePreferences.show(target, types.get(type).noticeKind(), answerable(invitation(sender,
+                        cardText(type, sender.getScoreboardName(), phrase)), request));
                 Feedback.success(sender, lines.sent());
             }
             case MATCHED -> answered(sender, result.answer().orElseThrow());
@@ -92,6 +94,12 @@ public final class ChatRequests {
         return card;
     }
 
+    /** Lets the client answer this request from the notice itself. */
+    static JsonObject answerable(JsonObject card, ChatRequest request) {
+        card.addProperty("requestId", request.id().toString());
+        return card;
+    }
+
     /** Why nothing was sent, when no other request is in the way. */
     static String refusal(SendResult result, String target) {
         return switch (result.status()) {
@@ -110,6 +118,38 @@ public final class ChatRequests {
         AnswerResult result = service.accept(requestId, actor.getUUID());
         answered(actor, result);
         return result;
+    }
+
+    enum Review { GONE, ACCEPT, CONFIRM }
+
+    /** The accept key: it accepts what is free, and only opens the confirm for everything else. */
+    void review(UUID requestId, ServerPlayer actor) {
+        List<ChatRequest> open = service.open(actor.getUUID());
+        switch (reviewOf(open, requestId, actor.getUUID())) {
+            case GONE -> error(actor, "That request is no longer open.");
+            case ACCEPT -> accept(requestId, actor);
+            case CONFIRM -> {
+                ChatRequest request = pending(open, requestId, actor.getUUID()).orElseThrow();
+                RequestConfirmScreen.open(actor, request, CommandSupport.nameOf(runtime, request.sender()),
+                        runtime.economy().format(runtime.economy().getBalance(actor.getUUID())),
+                        () -> accept(requestId, actor));
+            }
+        }
+    }
+
+    static Review reviewOf(List<ChatRequest> open, UUID requestId, UUID actor) {
+        return pending(open, requestId, actor)
+                .map(request -> costsNothing(request) ? Review.ACCEPT : Review.CONFIRM).orElse(Review.GONE);
+    }
+
+    private static Optional<ChatRequest> pending(List<ChatRequest> open, UUID requestId, UUID actor) {
+        return open.stream().filter(request -> request.id().equals(requestId) && request.target().equals(actor)).findFirst();
+    }
+
+    // Anything not known to be free asks first; a trade only opens its window, which has its own confirm.
+    private static boolean costsNothing(ChatRequest request) {
+        return request.type().equals(TradeSessions.REQUEST_TYPE)
+                || request.type().equals(GameInvites.TYPE) && request.terms().equals("stake=0");
     }
 
     public AnswerResult decline(UUID requestId, ServerPlayer actor) {

@@ -85,9 +85,10 @@ final class MenuTestKit {
         Unsafe unsafe = unsafe();
         long handle = unsafe.objectFieldOffset(Permissions.Node.class.getDeclaredField("handle"));
         PermissionNode<?> shop = (PermissionNode<?>) unsafe.getObject(Permissions.SHOP, handle);
+        PermissionNode<?> games = (PermissionNode<?>) unsafe.getObject(Permissions.GAMES, handle);
         // Loads the class first: its initializer clears the handler.
         PermissionAPI.getActivePermissionHandler();
-        putStatic(PermissionAPI.class, "activeHandler", new DefaultPermissionHandler(List.of(shop)));
+        putStatic(PermissionAPI.class, "activeHandler", new DefaultPermissionHandler(List.of(shop, games)));
         //?}
         putStatic(EconomyRuntime.class, "current", allocate(EconomyRuntime.class));
     }
