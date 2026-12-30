@@ -68,17 +68,17 @@ final class NoticeLines {
                 .append(green(" for "))
                 .append(Component.literal(money.apply(sale.income()))
                         .withStyle(style -> style.withColor(GOLD)
-                                .withInsertion(icon.isPresent() ? ICON + COIN : null))), details, null);
+                                .withInsertion(icon.isPresent() ? ICON + COIN : null))), details, null, icon.isPresent());
     }
 
     static Component orderFilled(long quantity, String name, Optional<String> icon) {
         return line(prefix(icon.isPresent()).append(green("Buy order filled: ")).append(items(quantity, name, icon)),
-                Component.literal("Collect it in /inbox\nClick to open your inbox"), "/inbox");
+                Component.literal("Collect it in /inbox\nClick to open your inbox"), "/inbox", icon.isPresent());
     }
 
     static Component inbox() {
         return line(prefix(false).append(green("New items in your /inbox")),
-                Component.literal("Click to open your inbox"), "/inbox");
+                Component.literal("Click to open your inbox"), "/inbox", false);
     }
 
     private static MutableComponent prefix(boolean icon) {
@@ -98,8 +98,8 @@ final class NoticeLines {
         return Component.literal(text).withStyle(style -> style.withColor(GREEN));
     }
 
-    private static Component line(MutableComponent line, Component details, String command) {
-        line.append(Component.literal("  (hover for details)")
+    private static Component line(MutableComponent line, Component details, String command, boolean icons) {
+        line.append(Component.literal(icons ? "  hover for details" : "  (hover for details)")
                 .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
         return line.withStyle(style -> Feedback.tip(style, details, command));
     }

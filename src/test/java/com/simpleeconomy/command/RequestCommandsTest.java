@@ -46,6 +46,12 @@ class RequestCommandsTest {
     }
 
     @Test
+    void onlyTheTradeCardIsShorterThanItsChatPhrase() {
+        assertEquals("Alex wants to trade", ChatRequests.cardText("trade", "Alex", "wants to trade with you."));
+        assertEquals("Alex wants to play with you", ChatRequests.cardText("connect4", "Alex", "wants to play with you."));
+    }
+
+    @Test
     void inviteBackShowsTheOpenRequest() {
         ChatRequestService service = new ChatRequestService(() -> 0, id -> true, (id, kind) -> true);
         service.register(new RequestType("game", "games.invite",

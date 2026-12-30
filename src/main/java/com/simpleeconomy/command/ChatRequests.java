@@ -11,6 +11,7 @@ import com.simpleeconomy.request.RequestType;
 import com.simpleeconomy.request.SendResult;
 import com.simpleeconomy.storage.StorageException;
 import com.simpleeconomy.ui.Feedback;
+import com.simpleeconomy.ui.TradeSessions;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -66,7 +67,7 @@ public final class ChatRequests {
             case SENT -> {
                 Feedback.info(target, line(result.request().orElseThrow()));
                 NoticePreferences.show(target, types.get(type).noticeKind(), invitation(sender,
-                        sender.getScoreboardName() + " " + phrase.replaceFirst("\\.$", "")));
+                        cardText(type, sender.getScoreboardName(), phrase)));
                 Feedback.success(sender, lines.sent());
             }
             case MATCHED -> answered(sender, result.answer().orElseThrow());
@@ -76,6 +77,11 @@ public final class ChatRequests {
                     error(sender, refusal(result, target.getScoreboardName()));
         }
         return result;
+    }
+
+    /** A trade is named shortly on the narrow card; the chat line keeps the whole phrase. */
+    static String cardText(String type, String sender, String phrase) {
+        return sender + " " + (type.equals(TradeSessions.REQUEST_TYPE) ? "wants to trade" : phrase.replaceFirst("\\.$", ""));
     }
 
     /** The notice beside a chat line that holds the buttons. */

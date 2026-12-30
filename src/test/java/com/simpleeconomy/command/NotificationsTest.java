@@ -19,7 +19,8 @@ class NotificationsTest {
 
     private static final ItemKey STONE = new ItemKey("minecraft:stone", "{}", 1);
     private static final String ICON = "{count:1,id:\"minecraft:stone\"}";
-    private static final String LINE = "+ Buy order filled: 16x Stone  (hover for details)";
+    private static final String LINE = "+ Buy order filled: 16x Stone  hover for details";
+    private static final String PLAIN_LINE = "+ Buy order filled: 16x Stone  (hover for details)";
 
     private final List<JsonObject> cards = new ArrayList<>();
     private final List<Component> lines = new ArrayList<>();
@@ -70,7 +71,7 @@ class NotificationsTest {
     void withoutANoticeTheChatLinesCarryNoMarkers() {
         fill(false);
 
-        assertEquals(LINE, lines.get(0).getString());
+        assertEquals(PLAIN_LINE, lines.get(0).getString());
         assertEquals(List.of(), SaleNoticesTest.insertions(lines.get(0)));
         assertEquals(List.of(), SaleNoticesTest.insertions(NoticeLines.inbox()));
     }

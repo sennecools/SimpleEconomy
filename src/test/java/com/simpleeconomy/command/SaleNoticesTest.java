@@ -30,9 +30,10 @@ class SaleNoticesTest {
     private static final SaleNotice OAK = notice("Alex", "Oak Log", 1, 16, 19);
     private static final SaleNotice STONE = notice("Sam", "Stone", 2, 8, 10);
     private static final SaleNotice DIRT = notice("Kim", "Dirt", 1, 4, 5);
-    private static final String OAK_NEWS = "+ Sold 16x Oak Log for 19 coins  (hover for details)";
-    private static final String STONE_NEWS = "+ Sold 8x Stone for 10 coins  (hover for details)";
-    private static final String DIRT_NEWS = "+ Sold 4x Dirt for 5 coins  (hover for details)";
+    private static final String OAK_NEWS = "+ Sold 16x Oak Log for 19 coins  hover for details";
+    private static final String STONE_NEWS = "+ Sold 8x Stone for 10 coins  hover for details";
+    private static final String DIRT_NEWS = "+ Sold 4x Dirt for 5 coins  hover for details";
+    private static final String PLAIN_OAK_NEWS = "+ Sold 16x Oak Log for 19 coins  (hover for details)";
 
     private final UUID seller = UUID.randomUUID();
     private final FakeHost host = new FakeHost();
@@ -692,7 +693,7 @@ class SaleNoticesTest {
 
         ticks(1);
 
-        assertTold(OAK_NEWS);
+        assertTold(PLAIN_OAK_NEWS);
         assertEquals(List.of(), insertions(host.lines.getFirst()));
     }
 
@@ -717,7 +718,7 @@ class SaleNoticesTest {
 
         ticks(1);
 
-        assertTold(OAK_NEWS);
+        assertTold(PLAIN_OAK_NEWS);
         assertEquals(List.of(), insertions(host.lines.getFirst()));
     }
 
