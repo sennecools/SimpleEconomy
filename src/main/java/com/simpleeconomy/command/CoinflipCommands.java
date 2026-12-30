@@ -11,6 +11,7 @@ import com.google.gson.JsonObject;
 import com.simpleeconomy.rewards.CoinSide;
 import com.simpleeconomy.rewards.CoinflipChallenge;
 import com.simpleeconomy.rewards.CoinflipResult;
+import com.simpleeconomy.ui.CoinflipConfirmScreen;
 import com.simpleeconomy.ui.CoinflipLobbyScreen;
 import com.simpleeconomy.ui.Feedback;
 import net.minecraft.ChatFormatting;
@@ -26,7 +27,7 @@ import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 
-/** /coinflip: lobby, create, accept and cancel. */
+/** /coinflip: lobby, create, accept, review, decline and cancel. */
 final class CoinflipCommands {
 
     private static final CoinSide DEFAULT_SIDE = CoinSide.HEADS;
@@ -45,6 +46,16 @@ final class CoinflipCommands {
                                         && challenge.target().map(viewer::equals).orElse(true)))
                                 .executes(ctx -> CommandSupport.runAsPlayer(ctx.getSource(), (runtime, player) ->
                                         accept(runtime, ctx.getSource(), player, StringArgumentType.getString(ctx, "id"))))))
+                .then(Commands.literal("review")
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .suggests(challenges(CoinflipCommands::invited))
+                                .executes(ctx -> CommandSupport.runAsPlayer(ctx.getSource(), (runtime, player) ->
+                                        review(runtime, ctx.getSource(), player, StringArgumentType.getString(ctx, "id"))))))
+                .then(Commands.literal("decline")
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .suggests(challenges(CoinflipCommands::invited))
+                                .executes(ctx -> CommandSupport.runAsPlayer(ctx.getSource(), (runtime, player) ->
+                                        decline(runtime, ctx.getSource(), player, StringArgumentType.getString(ctx, "id"))))))
                 .then(Commands.literal("cancel")
                         .then(Commands.argument("id", StringArgumentType.word())
                                 .suggests(challenges((challenge, viewer) -> challenge.creator().equals(viewer)))
@@ -79,6 +90,10 @@ final class CoinflipCommands {
                     .filter(challenge -> visible.test(challenge, player.getUUID()))
                     .map(challenge -> challenge.challengeId().toString()), builder);
         };
+    }
+
+    private static boolean invited(CoinflipChallenge challenge, UUID viewer) {
+        return challenge.target().filter(viewer::equals).isPresent();
     }
 
     private static int create(CommandContext<CommandSourceStack> ctx, CoinSide side, boolean targeted)
@@ -130,6 +145,7 @@ final class CoinflipCommands {
                                         .withStyle(ChatFormatting.GREEN)));
                     JsonObject card = ChatRequests.invitation(creator, creator.getScoreboardName() + " wants a coinflip");
                     card.addProperty("money", stake);
+                    card.addProperty("requestId", challenge.challengeId().toString());
                     NoticePreferences.show(target, NoticePreferences.COINFLIP_INVITE, card);
                 });
     }
@@ -140,6 +156,30 @@ final class CoinflipCommands {
                     // A successful flip is shown by the animator once the Settled event arrives.
                     if (result.status() != CoinflipResult.Status.SUCCESS) {
                         CommandSupport.fail(source, describe(runtime, result.status()));
+                    }
+                }));
+    }
+
+    /** Only opens the confirm screen; the stake is taken by its Accept button. */
+    private static void review(EconomyRuntime runtime, CommandSourceStack source, ServerPlayer player, String text) {
+        parseId(source, text).ifPresent(id -> runtime.coinflip().openInvitation(player.getUUID(), id).ifPresentOrElse(
+                challenge -> CoinflipConfirmScreen.open(player, challenge.challengeId()),
+                () -> CommandSupport.fail(source, "You have no open coinflip invitation like that.")));
+    }
+
+    private static void decline(EconomyRuntime runtime, CommandSourceStack source, ServerPlayer player, String text) {
+        parseId(source, text).ifPresent(id -> CommandSupport.then(runtime, source,
+                runtime.coinflip().decline(player.getUUID(), id), result -> {
+                    if (result.status() != CoinflipResult.Status.SUCCESS) {
+                        CommandSupport.fail(source, describe(runtime, result.status()));
+                        return;
+                    }
+                    CommandSupport.reply(source, "Coinflip declined.", ChatFormatting.YELLOW);
+                    CoinflipChallenge declined = result.challenge().orElseThrow();
+                    ServerPlayer creator = runtime.server().getPlayerList().getPlayer(declined.creator());
+                    if (creator != null) {
+                        Feedback.info(creator, Component.literal(player.getScoreboardName() + " declined your coinflip; "
+                                + runtime.economy().format(declined.stake()) + " refunded."));
                     }
                 }));
     }

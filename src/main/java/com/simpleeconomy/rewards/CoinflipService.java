@@ -135,6 +135,13 @@ public final class CoinflipService {
         return submit("coinflip.cancel", tx -> cancel(tx, creator, challengeId), true);
     }
 
+    /** Closes a targeted challenge for its target and refunds the creator. */
+    public CompletableFuture<CoinflipResult> decline(UUID target, UUID challengeId) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(challengeId, "challengeId");
+        return submit("coinflip.decline", tx -> decline(tx, target, challengeId), true);
+    }
+
     public CompletableFuture<Integer> expireDue() {
         long now = clock.millis();
         List<CompletableFuture<Boolean>> expirations = new ArrayList<>();
@@ -163,6 +170,13 @@ public final class CoinflipService {
                 .filter(challenge -> challenge.expiresAt() > now)
                 .sorted(Comparator.comparingLong(CoinflipChallenge::createdAt).thenComparing(CoinflipChallenge::challengeId))
                 .toList();
+    }
+
+    /** The open challenge made for exactly this player; public challenges are no invitation. */
+    public Optional<CoinflipChallenge> openInvitation(UUID target, UUID challengeId) {
+        return Optional.ofNullable(open.get(challengeId))
+                .filter(challenge -> challenge.expiresAt() > clock.millis())
+                .filter(challenge -> challenge.target().filter(target::equals).isPresent());
     }
 
     private CompletableFuture<CoinflipResult> submit(String operation, TxWork<CoinflipResult> work, boolean publishEvent) {
@@ -292,6 +306,20 @@ public final class CoinflipService {
         }
         if (!found.get().creator().equals(creator)) {
             return CoinflipResult.of(CoinflipResult.Status.NOT_ALLOWED);
+        }
+        return close(tx, found.get(), CoinflipState.CANCELLED);
+    }
+
+    private CoinflipResult decline(Tx tx, UUID target, UUID challengeId) throws SQLException {
+        Optional<CoinflipChallenge> found = load(tx.connection(), challengeId);
+        if (found.isEmpty()) {
+            return CoinflipResult.of(CoinflipResult.Status.NOT_FOUND);
+        }
+        if (found.get().target().filter(target::equals).isEmpty()) {
+            return CoinflipResult.of(CoinflipResult.Status.NOT_ALLOWED);
+        }
+        if (found.get().expiresAt() <= tx.now()) {
+            return CoinflipResult.of(CoinflipResult.Status.NOT_OPEN);
         }
         return close(tx, found.get(), CoinflipState.CANCELLED);
     }

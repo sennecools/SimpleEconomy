@@ -182,6 +182,50 @@ class CoinflipServiceTest {
     }
 
     @Test
+    void onlyTheTargetDeclinesAndTheCreatorIsRefundedOnce() throws Exception {
+        UUID id = coinflip.create(alice, Optional.of(bob), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        assertEquals(CoinflipResult.Status.NOT_ALLOWED, coinflip.decline(carol, id).join().status());
+        assertEquals(CoinflipResult.Status.NOT_ALLOWED, coinflip.decline(alice, id).join().status());
+        assertEquals(CoinflipResult.Status.NOT_FOUND, coinflip.decline(bob, UUID.randomUUID()).join().status());
+        assertEquals(FUNDS - STAKE, kit.balance(alice));
+
+        CoinflipResult declined = coinflip.decline(bob, id).join();
+        assertEquals(CoinflipResult.Status.SUCCESS, declined.status());
+        assertEquals(CoinflipState.CANCELLED, declined.challenge().orElseThrow().state());
+        assertEquals(CoinflipResult.Status.NOT_OPEN, coinflip.decline(bob, id).join().status());
+        assertEquals(CoinflipResult.Status.NOT_OPEN, coinflip.accept(bob, id).join().status());
+        assertEquals(FUNDS, kit.balance(alice));
+        assertEquals(FUNDS, kit.balance(bob));
+        assertEquals(0, kit.systemBalance(SystemAccounts.ESCROW));
+        assertEquals(List.of("CANCELLED"), stateWhenEventFired);
+        assertEquals(1, kit.count("SELECT COUNT(*) FROM ledger_tx WHERE idempotency_key = ?", "coinflip:" + id + ":refund"));
+    }
+
+    @Test
+    void aPublicOrOverdueChallengeCannotBeDeclined() throws Exception {
+        UUID open = coinflip.create(alice, Optional.empty(), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        UUID invite = coinflip.create(alice, Optional.of(bob), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        assertEquals(CoinflipResult.Status.NOT_ALLOWED, coinflip.decline(bob, open).join().status());
+        kit.clock.advance(Duration.ofSeconds(120));
+        assertEquals(CoinflipResult.Status.NOT_OPEN, coinflip.decline(bob, invite).join().status());
+        assertEquals(2, coinflip.expireDue().join());
+        assertEquals(FUNDS, kit.balance(alice));
+    }
+
+    @Test
+    void anInvitationIsOnlyFoundByItsTargetWhileOpenAndLookingSpendsNothing() throws Exception {
+        UUID open = coinflip.create(alice, Optional.empty(), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        UUID invite = coinflip.create(alice, Optional.of(bob), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
+        assertEquals(invite, coinflip.openInvitation(bob, invite).orElseThrow().challengeId());
+        assertEquals(FUNDS, kit.balance(bob));
+        assertTrue(coinflip.openInvitation(carol, invite).isEmpty());
+        assertTrue(coinflip.openInvitation(alice, invite).isEmpty());
+        assertTrue(coinflip.openInvitation(bob, open).isEmpty());
+        kit.clock.advance(Duration.ofSeconds(120));
+        assertTrue(coinflip.openInvitation(bob, invite).isEmpty());
+    }
+
+    @Test
     void expiryRefundsOnceAndBlocksLateAccepts() throws Exception {
         UUID id = coinflip.create(alice, Optional.empty(), STAKE, CoinSide.HEADS).join().challenge().orElseThrow().challengeId();
         kit.clock.advance(Duration.ofSeconds(119));

@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-final class CoinflipConfirmScreen implements MenuView {
+public final class CoinflipConfirmScreen implements MenuView {
     private static final Logger LOGGER = LoggerFactory.getLogger(CoinflipConfirmScreen.class);
 
     private final UUID challengeId;
@@ -24,7 +24,7 @@ final class CoinflipConfirmScreen implements MenuView {
         this.challengeId = challengeId;
     }
 
-    static void open(ServerPlayer player, UUID challengeId) {
+    public static void open(ServerPlayer player, UUID challengeId) {
         ServerMenu.open(player, new CoinflipConfirmScreen(challengeId));
     }
 
