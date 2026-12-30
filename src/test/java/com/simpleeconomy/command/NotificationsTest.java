@@ -1,7 +1,10 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.simpleeconomy.inventory.InboxEntry;
 import com.simpleeconomy.inventory.InboxSource;
+import com.simpleeconomy.inventory.InboxState;
 import com.simpleeconomy.inventory.ItemKey;
 import com.simpleeconomy.market.MarketEvent;
 import net.minecraft.network.chat.Component;
@@ -12,8 +15,12 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NotificationsTest {
 
@@ -26,7 +33,7 @@ class NotificationsTest {
     private final List<Component> lines = new ArrayList<>();
 
     private void fill(boolean shown) {
-        Notifications.orderFilled(new MarketEvent.BuyOrderFilled(new UUID(0, 1), new UUID(0, 2), STONE, "Stone", 16),
+        Notifications.orderFilled(new MarketEvent.BuyOrderFilled(new UUID(0, 1), new UUID(0, 2), STONE, "Stone", 16, 48, 64),
                 ICON, card -> {
                     cards.add(card);
                     return shown;
@@ -41,6 +48,52 @@ class NotificationsTest {
             }
         }
         return announced;
+    }
+
+    private static List<InboxEntry> waiting(int lines) {
+        return IntStream.range(0, lines).mapToObj(line -> new InboxEntry(new UUID(1, line), new UUID(0, 1),
+                new ItemKey("minecraft:item_" + line, "{}", 1), 1, InboxSource.ADMIN, "test", InboxState.AVAILABLE,
+                line)).toList();
+    }
+
+    private static List<String> items(JsonObject card) {
+        return card.getAsJsonArray("items").asList().stream().map(JsonElement::getAsString).toList();
+    }
+
+    @Test
+    void theInboxNoticeShowsSevenWaitingItemsAndCountsEveryLine() {
+        JsonObject card = Notifications.inboxCard(waiting(10), ItemKey::itemId);
+
+        assertEquals(10, card.get("itemLines").getAsInt());
+        assertEquals(IntStream.range(0, 7).mapToObj(line -> "minecraft:item_" + line).toList(), items(card));
+    }
+
+    @Test
+    void largeIconsBecomePlainOnesSoThatTheNoticeStaysWithinItsLimit() {
+        Function<ItemKey, String> large = item -> "\"".repeat(1500);
+
+        JsonObject card = Notifications.inboxCard(waiting(7), large);
+
+        assertTrue(card.toString().length() <= 8192, card.toString().length() + " characters");
+        assertEquals(7, items(card).size());
+        assertEquals(large.apply(null), items(card).get(0));
+        assertEquals("{count:1,id:\"minecraft:item_6\"}", items(card).get(6));
+    }
+
+    @Test
+    void anInboxWithNothingToShowLeavesTheItemFieldsOut() {
+        JsonObject card = Notifications.inboxCard(List.of(), ItemKey::itemId);
+
+        assertFalse(card.has("items"));
+        assertFalse(card.has("itemLines"));
+    }
+
+    @Test
+    void aFilledOrderNoticeSaysHowMuchOfTheOrderIsDelivered() {
+        fill(true);
+
+        assertEquals(48, cards.get(0).get("delivered").getAsLong());
+        assertEquals(64, cards.get(0).get("total").getAsLong());
     }
 
     @Test

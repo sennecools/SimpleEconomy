@@ -66,7 +66,8 @@ public final class EconomyRuntime {
         economy = new EconomyService(db, config::current, clock);
         economy.start();
         saleNotices = SaleNotices.forServer(server, mainThread.nextTick(), economy::format, this::market);
-        Notifications notifications = new Notifications(server, mainThread, economy, saleNotices);
+        Notifications notifications = new Notifications(server, mainThread, economy, saleNotices,
+                account -> handoffs().inbox(account));
         handoffs = new HandoffService(db, mainThread.nextTick(), clock, notifications::inbox);
         market = new MarketService(db, economy, handoffs, config::current, clock, notifications::market,
                 new SingleStackItems(server.registryAccess()));
