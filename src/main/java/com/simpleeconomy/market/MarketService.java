@@ -53,19 +53,25 @@ public final class MarketService {
     private static final int MAX_REASON_LENGTH = 256;
     private static final int SCHEMA_MAX_SHOP_NAME_LENGTH = 64;
 
-    /** Sales of one listing to one buyer that the seller has not seen; income is after tax, the names are as of the claim. */
+    /** Unseen sales of one listing to one buyer; income is after tax, names and remaining stock are as of the claim. */
     public record SaleNotice(UUID listingId, String displayName, ItemKey item, UUID buyerId,
                              Optional<String> buyerName, long sales,
-            long items, long income, long lastAt) {
+            long items, long income, long lastAt, OptionalLong stock) {
 
         public SaleNotice {
             Objects.requireNonNull(listingId, "listingId");
             Objects.requireNonNull(displayName, "displayName");
             Objects.requireNonNull(buyerId, "buyerId");
             Objects.requireNonNull(buyerName, "buyerName");
+            Objects.requireNonNull(stock, "stock");
             if (sales <= 0 || items <= 0 || income < 0) {
                 throw new IllegalArgumentException("invalid sale notice: " + sales + " sales, " + items + " items, " + income);
             }
+        }
+
+        public SaleNotice(UUID listingId, String displayName, ItemKey item, UUID buyerId, Optional<String> buyerName,
+                long sales, long items, long income, long lastAt) {
+            this(listingId, displayName, item, buyerId, buyerName, sales, items, income, lastAt, OptionalLong.empty());
         }
     }
 
@@ -688,7 +694,7 @@ public final class MarketService {
                     orderId.toString());
             BuyOrderRecord updated = publishOrder(tx, orderId);
             return ok(updated, new MarketEvent.BuyOrderFilled(order.buyer(), orderId, order.item(),
-                    order.displayName(), quantity));
+                    order.displayName(), quantity, updated.quantityFilled(), updated.quantityTotal()));
         });
     }
 

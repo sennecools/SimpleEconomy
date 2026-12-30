@@ -121,9 +121,9 @@ class MarketServiceTest {
     }
 
     private static MarketService.SaleNotice notice(ListingRecord listing, UUID buyer, Optional<String> name, long sales,
-            long items, long income) {
+            long items, long income, long stock) {
         return new MarketService.SaleNotice(listing.listingId(), listing.displayName(), listing.item(), buyer, name, sales, items, income,
-                MarketTestKit.START.toEpochMilli());
+                MarketTestKit.START.toEpochMilli(), OptionalLong.of(stock));
     }
 
     private static <T> List<T> race(List<Supplier<CompletableFuture<T>>> calls) throws Exception {
@@ -588,7 +588,7 @@ class MarketServiceTest {
         assertEquals(1, partial.revision());
         assertEquals(3_800, kit.balance(sellerId));
         assertEquals(4, kit.inbox(buyerId, "BUY_ORDER_FILL"));
-        assertEquals(List.of(new MarketEvent.BuyOrderFilled(buyerId, order.orderId(), order.item(), "Diamond", 4)), kit.events);
+        assertEquals(List.of(new MarketEvent.BuyOrderFilled(buyerId, order.orderId(), order.item(), "Diamond", 4, 4, 10)), kit.events);
 
         assertEquals(MarketStatus.NOT_OWNER, market.cancelBuyOrder(sellerId, order.orderId()).join().status());
         BuyOrderRecord cancelled = market.cancelBuyOrder(buyerId, order.orderId()).join().value().orElseThrow();
@@ -1126,9 +1126,9 @@ class MarketServiceTest {
 
         assertEquals(List.of(), claim(buyerId));
         List<MarketService.SaleNotice> notices = claim(sellerId);
-        assertEquals(List.of(notice(bundles, buyerId, Optional.of("Alex"), 2, 48, 1_937 + 969),
-                notice(singles, buyerId, Optional.of("Alex"), 1, 3, 285),
-                notice(singles, other, Optional.empty(), 1, 1, 95)), notices);
+        assertEquals(List.of(notice(bundles, buyerId, Optional.of("Alex"), 2, 48, 1_937 + 969, 16),
+                notice(singles, buyerId, Optional.of("Alex"), 1, 3, 285, 6),
+                notice(singles, other, Optional.empty(), 1, 1, 95, 6)), notices);
         assertEquals(kit.balance(sellerId), notices.stream().mapToLong(MarketService.SaleNotice::income).sum());
         assertEquals(List.of(), claim(sellerId));
     }
@@ -1147,7 +1147,7 @@ class MarketServiceTest {
         market = kit.market;
 
         assertEquals(kept, current(kept));
-        assertEquals(List.of(notice(sold, buyerId, Optional.empty(), 1, 16, 950)), claim(sellerId));
+        assertEquals(List.of(notice(sold, buyerId, Optional.empty(), 1, 16, 950, 0)), claim(sellerId));
         assertEquals(0, noticeRows());
     }
 
@@ -1162,7 +1162,7 @@ class MarketServiceTest {
 
         assertEquals(MarketStatus.SUCCESS, market.restoreSaleNotices(sellerId, claimed).join().status());
 
-        assertEquals(List.of(notice(listing, buyerId, Optional.empty(), 2, 48, 2_850)), claim(sellerId));
+        assertEquals(List.of(notice(listing, buyerId, Optional.empty(), 2, 48, 2_850, 16)), claim(sellerId));
         assertEquals(MarketStatus.SUCCESS, market.restoreSaleNotices(sellerId, List.of()).join().status());
         assertEquals(List.of(), claim(sellerId));
     }
@@ -1203,7 +1203,7 @@ class MarketServiceTest {
         ListingRecord listing = listBundle(DIAMOND, 32, PRICE, 16);
         kit.fund(buyerId, 10_000);
         MarketService.SaleNotice full = notice(listing, buyerId, Optional.empty(), Long.MAX_VALUE, Long.MAX_VALUE,
-                Long.MAX_VALUE);
+                Long.MAX_VALUE, 16);
         assertEquals(MarketStatus.SUCCESS, market.restoreSaleNotices(sellerId, List.of(full)).join().status());
 
         assertEquals(MarketStatus.SUCCESS, buyStatus(listing, 1));

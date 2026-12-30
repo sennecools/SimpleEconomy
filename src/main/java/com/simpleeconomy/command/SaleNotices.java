@@ -94,11 +94,8 @@ final class SaleNotices {
 
             @Override
             public boolean show(UUID seller, SaleNotice sale, String icon) {
-                JsonObject card = NoticeLines.card(sale.items() + "x " + sale.displayName() + " to "
-                        + sale.buyerName().orElse("someone"));
-                card.addProperty("money", money.apply(sale.income()));
-                card.addProperty("item", icon);
-                return NoticePreferences.show(server.getPlayerList().getPlayer(seller), NoticePreferences.SALES, card);
+                return NoticePreferences.show(server.getPlayerList().getPlayer(seller), NoticePreferences.SALES,
+                        card(sale, icon, money));
             }
 
             @Override
@@ -116,6 +113,21 @@ final class SaleNotices {
                 return market.get().restoreSaleNotices(seller, notices);
             }
         }, nextTick, money);
+    }
+
+    /** A row of several purchases carries no buyer or counts of its own, so the client keeps the summary text. */
+    static JsonObject card(SaleNotice sale, String icon, LongFunction<String> money) {
+        JsonObject card = NoticeLines.card(sale.items() + "x " + sale.displayName() + " to "
+                + sale.buyerName().orElse("someone"));
+        card.addProperty("money", money.apply(sale.income()));
+        card.addProperty("item", icon);
+        if (sale.sales() == 1) {
+            sale.buyerName().ifPresent(name -> card.addProperty("buyer", name));
+            card.addProperty("head", sale.buyerId().toString());
+            card.addProperty("quantity", sale.items());
+            sale.stock().ifPresent(stock -> card.addProperty("stock", stock));
+        }
+        return card;
     }
 
     void joined(UUID id) {

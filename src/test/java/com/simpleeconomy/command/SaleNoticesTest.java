@@ -1,5 +1,6 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonParser;
 import com.simpleeconomy.inventory.ItemKey;
 import com.simpleeconomy.market.MarketResult;
 import com.simpleeconomy.market.MarketService.SaleNotice;
@@ -15,6 +16,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
@@ -668,6 +670,24 @@ class SaleNoticesTest {
 
         assertEquals(2, host.told.size());
         assertEquals(List.of(), host.shown);
+    }
+
+    @Test
+    void oneSaleCarriesItsBuyerAndRemainingStockButAGroupOfPurchasesDoesNot() {
+        UUID buyer = new UUID(0, 7);
+        ItemKey item = new ItemKey("minecraft:stone", "{}", 1);
+
+        assertEquals(JsonParser.parseString("{\"text\":\"16x Stone to Kai\",\"money\":\"19 coins\",\"item\":\"icon\","
+                        + "\"buyer\":\"Kai\",\"head\":\"" + buyer + "\",\"quantity\":16,\"stock\":48}"),
+                SaleNotices.card(new SaleNotice(UUID.randomUUID(), "Stone", item, buyer, Optional.of("Kai"), 1, 16, 19, 0,
+                        OptionalLong.of(48)), "icon", MONEY));
+        assertEquals(JsonParser.parseString("{\"text\":\"16x Stone to someone\",\"money\":\"19 coins\","
+                        + "\"item\":\"icon\",\"head\":\"" + buyer + "\",\"quantity\":16}"),
+                SaleNotices.card(new SaleNotice(UUID.randomUUID(), "Stone", item, buyer, Optional.empty(), 1, 16, 19, 0),
+                        "icon", MONEY));
+        assertEquals(JsonParser.parseString("{\"text\":\"32x Stone to Kai\",\"money\":\"38 coins\",\"item\":\"icon\"}"),
+                SaleNotices.card(new SaleNotice(UUID.randomUUID(), "Stone", item, buyer, Optional.of("Kai"), 2, 32, 38, 0,
+                        OptionalLong.of(48)), "icon", MONEY));
     }
 
     private static String news(List<SaleNotice> rows) {

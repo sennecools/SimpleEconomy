@@ -117,7 +117,7 @@ final class MarketRows {
     /** Reads and deletes in the caller's transaction, highest income first. */
     static List<SaleNotice> takeSaleNotices(Connection c, UUID seller) throws SQLException {
         List<SaleNotice> notices = many(c, "SELECT n.listing_id, l.display_name, l.item_id, l.item_snbt, "
-                + "l.item_data_version, n.buyer_id, a.name AS buyer_name, n.sales, n.items, n.income, n.last_at FROM sale_notices n JOIN listings l ON l.listing_id = n.listing_id "
+                + "l.item_data_version, n.buyer_id, a.name AS buyer_name, n.sales, n.items, n.income, n.last_at, l.stock FROM sale_notices n JOIN listings l ON l.listing_id = n.listing_id "
                 + "JOIN accounts a ON a.account_id = n.buyer_id WHERE n.seller_id = ? "
                 + "ORDER BY n.income DESC, n.last_at DESC, n.listing_id, n.buyer_id", MarketRows::readSaleNotice,
                 seller.toString());
@@ -223,7 +223,7 @@ final class MarketRows {
     private static SaleNotice readSaleNotice(ResultSet rs) throws SQLException {
         return new SaleNotice(uuid(rs, "listing_id"), rs.getString("display_name"), item(rs),
                 uuid(rs, "buyer_id"), Optional.ofNullable(rs.getString("buyer_name")), rs.getLong("sales"), rs.getLong("items"),
-                rs.getLong("income"), rs.getLong("last_at"));
+                rs.getLong("income"), rs.getLong("last_at"), optionalLong(rs, "stock"));
     }
 
     private static ItemKey item(ResultSet rs) throws SQLException {
