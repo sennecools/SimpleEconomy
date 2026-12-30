@@ -1,5 +1,6 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonObject;
 import com.simpleeconomy.request.AnswerResult;
 import com.simpleeconomy.request.AnswerStatus;
 import com.simpleeconomy.request.ChatRequest;
@@ -64,6 +65,8 @@ public final class ChatRequests {
         switch (result.status()) {
             case SENT -> {
                 Feedback.info(target, line(result.request().orElseThrow()));
+                NoticePreferences.show(target, types.get(type).noticeKind(), invitation(sender,
+                        sender.getScoreboardName() + " " + phrase.replaceFirst("\\.$", "")));
                 Feedback.success(sender, lines.sent());
             }
             case MATCHED -> answered(sender, result.answer().orElseThrow());
@@ -73,6 +76,14 @@ public final class ChatRequests {
                     error(sender, refusal(result, target.getScoreboardName()));
         }
         return result;
+    }
+
+    /** The notice beside a chat line that holds the buttons. */
+    static JsonObject invitation(ServerPlayer sender, String text) {
+        JsonObject card = NoticeLines.card(text);
+        card.addProperty("head", sender.getUUID().toString());
+        card.addProperty("hint", "Open the chat to accept");
+        return card;
     }
 
     /** Why nothing was sent, when no other request is in the way. */

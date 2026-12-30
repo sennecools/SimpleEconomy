@@ -1,16 +1,18 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonObject;
 import com.simpleeconomy.SimpleEconomy;
+import com.simpleeconomy.inventory.ItemKey;
 import com.simpleeconomy.market.MarketResult;
 import com.simpleeconomy.market.MarketService;
 import com.simpleeconomy.market.MarketService.SaleNotice;
 import com.simpleeconomy.market.MarketStatus;
 import com.simpleeconomy.ui.Feedback;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
@@ -37,7 +40,13 @@ final class SaleNotices {
         /** Whether the seller wants to hear about sales; only for a seller who is online. */
         boolean wants(UUID seller);
 
-        void tell(UUID seller, String message);
+        void tell(UUID seller, Component message);
+
+        /** Also shows one sale as a notice, for a player whose client draws them. */
+        void show(UUID seller, SaleNotice sale);
+
+        /** The item as the chat line and the notice name it for their icon. */
+        String icon(ItemKey item);
 
         CompletableFuture<MarketResult<List<SaleNotice>>> claim(UUID seller);
 
@@ -79,8 +88,22 @@ final class SaleNotices {
             }
 
             @Override
-            public void tell(UUID seller, String message) {
-                Feedback.success(server.getPlayerList().getPlayer(seller), Component.literal(message));
+            public void tell(UUID seller, Component message) {
+                Feedback.success(server.getPlayerList().getPlayer(seller), message);
+            }
+
+            @Override
+            public void show(UUID seller, SaleNotice sale) {
+                JsonObject card = NoticeLines.card(sale.items() + "x " + sale.displayName() + " to "
+                        + sale.buyerName().orElse("someone"));
+                card.addProperty("money", money.apply(sale.income()));
+                card.addProperty("item", icon(sale.item()));
+                NoticePreferences.show(server.getPlayerList().getPlayer(seller), NoticePreferences.SALES, card);
+            }
+
+            @Override
+            public String icon(ItemKey item) {
+                return NoticeLines.icon(item, server.registryAccess());
             }
 
             @Override
@@ -162,7 +185,12 @@ final class SaleNotices {
         } else {
             seller.claiming = false;
             seller.notBefore = now + PAUSE_TICKS;
-            host.tell(id, afterJoin ? summary(notices, money) : news(notices, money));
+            if (afterJoin) {
+                host.tell(id, Component.literal(summary(notices, money)));
+            } else {
+                host.tell(id, news(notices, money, host::icon));
+                shown(notices).forEach(sale -> host.show(id, sale));
+            }
         }
     }
 
@@ -180,19 +208,24 @@ final class SaleNotices {
         }, nextTick);
     }
 
-    static String news(List<SaleNotice> notices, LongFunction<String> money) {
-        int shown = Math.min(MAX_LINES, notices.size());
-        List<String> lines = new ArrayList<>();
-        for (SaleNotice notice : notices.subList(0, shown)) {
-            lines.add(notice.buyerName().orElse("Someone") + " bought " + notice.items() + "x " + notice.displayName()
-                    + " from your shop: +" + money.apply(notice.income()));
+    static Component news(List<SaleNotice> notices, LongFunction<String> money, Function<ItemKey, String> icons) {
+        MutableComponent news = Component.empty();
+        for (SaleNotice notice : shown(notices)) {
+            if (!news.getSiblings().isEmpty()) {
+                news.append("\n");
+            }
+            news.append(NoticeLines.sale(notice, money, icons.apply(notice.item())));
         }
-        List<SaleNotice> rest = notices.subList(shown, notices.size());
+        List<SaleNotice> rest = notices.subList(shown(notices).size(), notices.size());
         if (!rest.isEmpty()) {
-            lines.add("and " + count(sum(rest, SaleNotice::sales), "more sale") + ": +"
+            news.append("\nand " + count(sum(rest, SaleNotice::sales), "more sale") + ": +"
                     + money.apply(sum(rest, SaleNotice::income)));
         }
-        return String.join("\n", lines);
+        return news;
+    }
+
+    private static List<SaleNotice> shown(List<SaleNotice> notices) {
+        return notices.subList(0, Math.min(MAX_LINES, notices.size()));
     }
 
     static String summary(List<SaleNotice> notices, LongFunction<String> money) {

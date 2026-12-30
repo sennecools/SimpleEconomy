@@ -5,6 +5,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.Style;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
@@ -18,7 +19,7 @@ public final class Feedback {
 
     public static void success(ServerPlayer p, Component msg) {
         p.sendSystemMessage(Component.empty().withStyle(ChatFormatting.GREEN).append(msg));
-        play(p, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.2f);
+        chime(p);
     }
 
     public static void error(ServerPlayer p, Component msg) {
@@ -37,6 +38,22 @@ public final class Feedback {
 
     public static void click(ServerPlayer p) {
         play(p, SoundEvents.UI_BUTTON_CLICK.value(), 0.3f, 1.0f);
+    }
+
+    /** The hover text of a chat line and, when a command is given, what a click runs. */
+    public static Style tip(Style style, Component hover, String command) {
+        //? if >=1.21.5 {
+        /*Style tipped = style.withHoverEvent(new HoverEvent.ShowText(hover));
+        return command == null ? tipped : tipped.withClickEvent(new ClickEvent.RunCommand(command));
+        *///?} else {
+        Style tipped = style.withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, hover));
+        return command == null ? tipped : tipped.withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command));
+        //?}
+    }
+
+    /** The sound of {@link #success} for news that is shown without a chat line. */
+    public static void chime(ServerPlayer p) {
+        play(p, SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1.2f);
     }
 
     public static Component button(String label, String command, String hover, ChatFormatting color) {

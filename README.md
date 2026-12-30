@@ -99,8 +99,8 @@ Good to know:
   or taken back. In the marketplace, such items with the same price in one shop share one icon; click it to choose one.
   If you have several exact copies, you can still sell them in one listing.
 - Buy orders and selling items back to an admin shop work **per item**, also when the listing sells 16 at a time.
-- Online sellers get a message when something sells. Quick sales in a row are combined. Sales made while the seller was
-  offline are summed up in one message when they join.
+- Online sellers get a coloured chat line when something sells; hover over it to see who bought. Quick sales in a row are
+  combined. Sales made while the seller was offline are summed up in one message when they join.
 
 ## Trading with a player
 
@@ -468,6 +468,8 @@ admin changes don't count.
 
 ## Optional Integrations
 
+- **[Better UI](https://github.com/sennecools/Better-UI)** 4.2.0 or newer on server and client: news such as a sale, a
+  filled buy order, your daily reward or a trade request also slides in at the top right. Players without it get chat lines.
 - **[Better Leveling](https://github.com/sennecools/Better-Leveling):** coin rewards, a cosmetic shop and paid daily rerolls.
 - **[Better TabList](https://modrinth.com/mod/better-tablist):** show balances in the tab list.
 - **[Better-RTP](https://github.com/sennecools/Better-RTP):** charge coins for random teleports.

@@ -1,8 +1,11 @@
 package com.simpleeconomy.command;
 
+import com.simpleeconomy.inventory.ItemKey;
 import com.simpleeconomy.market.MarketResult;
 import com.simpleeconomy.market.MarketService.SaleNotice;
 import com.simpleeconomy.market.MarketStatus;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayDeque;
@@ -19,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.LongFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SaleNoticesTest {
 
@@ -26,9 +30,9 @@ class SaleNoticesTest {
     private static final SaleNotice OAK = notice("Alex", "Oak Log", 1, 16, 19);
     private static final SaleNotice STONE = notice("Sam", "Stone", 2, 8, 10);
     private static final SaleNotice DIRT = notice("Kim", "Dirt", 1, 4, 5);
-    private static final String OAK_NEWS = "Alex bought 16x Oak Log from your shop: +19 coins";
-    private static final String STONE_NEWS = "Sam bought 8x Stone from your shop: +10 coins";
-    private static final String DIRT_NEWS = "Kim bought 4x Dirt from your shop: +5 coins";
+    private static final String OAK_NEWS = "+ Sold 16x Oak Log for 19 coins  (hover for details)";
+    private static final String STONE_NEWS = "+ Sold 8x Stone for 10 coins  (hover for details)";
+    private static final String DIRT_NEWS = "+ Sold 4x Dirt for 5 coins  (hover for details)";
 
     private final UUID seller = UUID.randomUUID();
     private final FakeHost host = new FakeHost();
@@ -48,6 +52,7 @@ class SaleNoticesTest {
         private final List<Told> told = new ArrayList<>();
         private final List<UUID> claims = new ArrayList<>();
         private final List<List<SaleNotice>> restores = new ArrayList<>();
+        private final List<SaleNotice> shown = new ArrayList<>();
         private RuntimeException claimFailure;
 
         @Override
@@ -64,8 +69,18 @@ class SaleNoticesTest {
         }
 
         @Override
-        public void tell(UUID seller, String message) {
-            told.add(new Told(seller, message));
+        public void tell(UUID seller, Component message) {
+            told.add(new Told(seller, message.getString()));
+        }
+
+        @Override
+        public void show(UUID seller, SaleNotice sale) {
+            shown.add(sale);
+        }
+
+        @Override
+        public String icon(ItemKey item) {
+            return item.itemId();
         }
 
         @Override
@@ -95,7 +110,7 @@ class SaleNoticesTest {
     }
 
     private static SaleNotice notice(String buyer, String item, long sales, long items, long income) {
-        return new SaleNotice(UUID.randomUUID(), item, UUID.randomUUID(), Optional.ofNullable(buyer), sales, items,
+        return new SaleNotice(UUID.randomUUID(), item, new ItemKey("minecraft:stone", "{}", 1), UUID.randomUUID(), Optional.ofNullable(buyer), sales, items,
                 income, 0);
     }
 
@@ -603,17 +618,51 @@ class SaleNoticesTest {
         SaleNotice clay = notice("Sam", "Clay", 4, 40, 3);
         String shown = OAK_NEWS + "\n" + STONE_NEWS + "\n" + DIRT_NEWS;
 
-        assertEquals(shown, SaleNotices.news(List.of(OAK, STONE, DIRT), MONEY));
+        assertEquals(shown, news(List.of(OAK, STONE, DIRT)));
         assertEquals(shown + "\nand 7 more sales: +7 coins",
-                SaleNotices.news(List.of(OAK, STONE, DIRT, sand, clay), MONEY));
+                news(List.of(OAK, STONE, DIRT, sand, clay)));
         assertEquals(shown + "\nand 1 more sale: +2 coins",
-                SaleNotices.news(List.of(OAK, STONE, DIRT, notice("Kim", "Gravel", 1, 9, 2)), MONEY));
+                news(List.of(OAK, STONE, DIRT, notice("Kim", "Gravel", 1, 9, 2))));
     }
 
     @Test
-    void newsWithoutABuyerNameSaysSomeone() {
-        assertEquals("Someone bought 16x Oak Log from your shop: +19 coins",
-                SaleNotices.news(List.of(notice(null, "Oak Log", 1, 16, 19)), MONEY));
+    void aSaleLineMarksItsIconsAndKeepsTheBuyerInTheHover() {
+        Component line = SaleNotices.news(List.of(notice(null, "Oak Log", 2, 16, 19)), MONEY, ItemKey::itemId);
+        List<String> insertions = new ArrayList<>();
+        line.visit((style, part) -> {
+            if (style.getInsertion() != null) {
+                insertions.add(style.getInsertion() + "|" + part);
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+
+        assertEquals(List.of("betterui:icon-instead:{count:1,id:\"minecraft:emerald\"}|+ ",
+                "betterui:icon:minecraft:stone|Oak Log", "betterui:icon:coin|19 coins"), insertions);
+        assertTrue(line.getSiblings().get(0).getStyle().getHoverEvent().toString()
+                .contains("Bought by someone in 2 purchases"));
+    }
+
+    @Test
+    void onlyTheRowsInTheNewsAreShownAsNoticesAndASummaryShowsNone() {
+        host.online.add(seller);
+        for (SaleNotice row : List.of(OAK, STONE, DIRT, notice("Kim", "Gravel", 1, 9, 2))) {
+            sale(seller, row);
+        }
+        ticks(1);
+        assertEquals(List.of(OAK, STONE, DIRT), host.shown);
+
+        host.shown.clear();
+        UUID away = UUID.randomUUID();
+        sale(away, OAK);
+        join(away);
+        ticks(SaleNotices.JOIN_DELAY_TICKS);
+
+        assertEquals(2, host.told.size());
+        assertEquals(List.of(), host.shown);
+    }
+
+    private static String news(List<SaleNotice> rows) {
+        return SaleNotices.news(rows, MONEY, ItemKey::itemId).getString();
     }
 
     @Test
@@ -634,6 +683,6 @@ class SaleNoticesTest {
         assertEquals("While you were away: " + max + " sales, " + max + " items, +" + max + " coins",
                 SaleNotices.summary(List.of(OAK, full, full), MONEY));
         assertEquals(OAK_NEWS + "\n" + STONE_NEWS + "\n" + DIRT_NEWS + "\nand " + max + " more sales: +" + max + " coins",
-                SaleNotices.news(List.of(OAK, STONE, DIRT, full, full), MONEY));
+                news(List.of(OAK, STONE, DIRT, full, full)));
     }
 }

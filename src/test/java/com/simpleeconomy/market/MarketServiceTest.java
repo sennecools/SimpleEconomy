@@ -122,7 +122,7 @@ class MarketServiceTest {
 
     private static MarketService.SaleNotice notice(ListingRecord listing, UUID buyer, Optional<String> name, long sales,
             long items, long income) {
-        return new MarketService.SaleNotice(listing.listingId(), listing.displayName(), buyer, name, sales, items, income,
+        return new MarketService.SaleNotice(listing.listingId(), listing.displayName(), listing.item(), buyer, name, sales, items, income,
                 MarketTestKit.START.toEpochMilli());
     }
 
@@ -588,7 +588,7 @@ class MarketServiceTest {
         assertEquals(1, partial.revision());
         assertEquals(3_800, kit.balance(sellerId));
         assertEquals(4, kit.inbox(buyerId, "BUY_ORDER_FILL"));
-        assertEquals(List.of(new MarketEvent.BuyOrderFilled(buyerId, order.orderId(), "Diamond", 4)), kit.events);
+        assertEquals(List.of(new MarketEvent.BuyOrderFilled(buyerId, order.orderId(), order.item(), "Diamond", 4)), kit.events);
 
         assertEquals(MarketStatus.NOT_OWNER, market.cancelBuyOrder(sellerId, order.orderId()).join().status());
         BuyOrderRecord cancelled = market.cancelBuyOrder(buyerId, order.orderId()).join().value().orElseThrow();

@@ -1,5 +1,7 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonObject;
+import com.simpleeconomy.core.Money;
 import com.simpleeconomy.SimpleEconomy;
 import com.simpleeconomy.config.DailySettings;
 import com.simpleeconomy.rewards.DailyRewardService;
@@ -49,7 +51,15 @@ final class DailyReminders {
             if (runtime.server().isSameThread() && !player.hasDisconnected()
                     && NoticePreferences.wants(player, NoticePreferences.DAILY_REWARD)
                     && DailyRewardService.shouldRemind(status, settings)) {
-                Feedback.info(player, DailyReminder.message(DailyRewardService.nextStreak(status, settings)));
+                int day = DailyRewardService.nextStreak(status, settings);
+                Feedback.info(player, DailyReminder.message(day));
+                JsonObject card = NoticeLines.card("Day " + day + " of your streak");
+                long coins = Money.add(DailyRewardService.rewardFor(day, settings),
+                        settings.milestoneBonuses().getOrDefault(day, 0L));
+                if (coins > 0) {
+                    card.addProperty("money", runtime.economy().format(coins));
+                }
+                NoticePreferences.show(player, NoticePreferences.DAILY_REWARD, card);
             }
         }, runtime.mainThread());
     }

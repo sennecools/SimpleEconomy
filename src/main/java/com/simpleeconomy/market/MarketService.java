@@ -54,7 +54,8 @@ public final class MarketService {
     private static final int SCHEMA_MAX_SHOP_NAME_LENGTH = 64;
 
     /** Sales of one listing to one buyer that the seller has not seen; income is after tax, the names are as of the claim. */
-    public record SaleNotice(UUID listingId, String displayName, UUID buyerId, Optional<String> buyerName, long sales,
+    public record SaleNotice(UUID listingId, String displayName, ItemKey item, UUID buyerId,
+                             Optional<String> buyerName, long sales,
             long items, long income, long lastAt) {
 
         public SaleNotice {
@@ -686,7 +687,8 @@ public final class MarketService {
             handoffs.addToInbox(tx, order.buyer(), new ItemLine(order.item(), quantity), InboxSource.BUY_ORDER_FILL,
                     orderId.toString());
             BuyOrderRecord updated = publishOrder(tx, orderId);
-            return ok(updated, new MarketEvent.BuyOrderFilled(order.buyer(), orderId, order.displayName(), quantity));
+            return ok(updated, new MarketEvent.BuyOrderFilled(order.buyer(), orderId, order.item(),
+                    order.displayName(), quantity));
         });
     }
 

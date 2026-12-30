@@ -7,6 +7,7 @@ import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.google.gson.JsonObject;
 import com.simpleeconomy.rewards.CoinSide;
 import com.simpleeconomy.rewards.CoinflipChallenge;
 import com.simpleeconomy.rewards.CoinflipResult;
@@ -122,11 +123,15 @@ final class CoinflipCommands {
         challenge.target()
                 .map(id -> runtime.server().getPlayerList().getPlayer(id))
                 .filter(target -> runtime.requests().mutes().wants(target.getUUID(), NoticePreferences.COINFLIP_INVITE))
-                .ifPresent(target -> Feedback.info(target,
-                        Component.literal(creator.getScoreboardName() + " challenged you to a coinflip for "
-                                        + stake + ". ")
+                .ifPresent(target -> {
+                    Feedback.info(target, Component.literal(creator.getScoreboardName()
+                                        + " challenged you to a coinflip for " + stake + ". ")
                                 .append(CommandSupport.runLink("[Accept]", "/coinflip accept " + challenge.challengeId())
-                                        .withStyle(ChatFormatting.GREEN))));
+                                        .withStyle(ChatFormatting.GREEN)));
+                    JsonObject card = ChatRequests.invitation(creator, creator.getScoreboardName() + " wants a coinflip");
+                    card.addProperty("money", stake);
+                    NoticePreferences.show(target, NoticePreferences.COINFLIP_INVITE, card);
+                });
     }
 
     private static void accept(EconomyRuntime runtime, CommandSourceStack source, ServerPlayer player, String text) {

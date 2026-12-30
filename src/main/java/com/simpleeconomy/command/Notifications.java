@@ -1,5 +1,6 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonObject;
 import com.simpleeconomy.economy.EconomyService;
 import com.simpleeconomy.inventory.InboxEvent;
 import com.simpleeconomy.market.MarketEvent;
@@ -50,8 +51,7 @@ final class Notifications {
             switch (event) {
                 case MarketEvent.Sale sale -> saleNotices.sold(sale.seller());
                 case MarketEvent.BuyOrderFilled filled -> listening(filled.buyer(), NoticePreferences.ORDERS, player ->
-                        Feedback.success(player, Component.literal("Your buy order received " + filled.quantity() + "x "
-                                + filled.displayName() + ". Collect it in /inbox.")));
+                        orderFilled(player, filled));
             }
         });
     }
@@ -59,10 +59,30 @@ final class Notifications {
     void inbox(InboxEvent event) {
         onServerThread(() -> {
             switch (event) {
-                case InboxEvent.ItemsAdded added -> listening(added.account(), NoticePreferences.INBOX, player ->
-                        Feedback.actionBar(player, Component.literal("New items in your /inbox")));
+                case InboxEvent.ItemsAdded added -> listening(added.account(), NoticePreferences.INBOX,
+                        Notifications::itemsAdded);
             }
         });
+    }
+
+    private void orderFilled(ServerPlayer player, MarketEvent.BuyOrderFilled filled) {
+        String icon = NoticeLines.icon(filled.item(), server.registryAccess());
+        JsonObject card = NoticeLines.card(filled.quantity() + "x " + filled.displayName());
+        card.addProperty("item", icon);
+        card.addProperty("hint", "Collect it in /inbox");
+        if (NoticePreferences.show(player, NoticePreferences.ORDERS, card)) {
+            Feedback.chime(player);
+        } else {
+            Feedback.success(player, NoticeLines.orderFilled(filled.quantity(), filled.displayName(), icon));
+        }
+    }
+
+    private static void itemsAdded(ServerPlayer player) {
+        JsonObject card = NoticeLines.card("New items to collect");
+        card.addProperty("hint", "Open /inbox");
+        if (!NoticePreferences.show(player, NoticePreferences.INBOX, card)) {
+            player.sendSystemMessage(NoticeLines.inbox());
+        }
     }
 
     private void onServerThread(Runnable task) {

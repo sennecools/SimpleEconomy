@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.6.0
+
+**New notices**
+
+- With Better-UI 4.2.0 or newer, news slides in at the top right: an item sold, a buy order filled, new items in your
+  inbox, your daily reward, and trade, game and coinflip invitations. A chat line stays where you have to click it or may
+  want to read it again.
+- Sales now read `+ Sold 16x Ender Pearl for 180 coins` in colour. Hover over the line to see who bought it.
+- Without Better-UI, a filled buy order and new inbox items are coloured chat lines that open your inbox when clicked.
+- Sales that happened while you were away are still summed up in one line when you join.
+- Your config, database and older clients keep working.
+
 ## 2.5.0
 
 **Unique items in shops**

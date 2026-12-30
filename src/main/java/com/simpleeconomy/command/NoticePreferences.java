@@ -1,5 +1,6 @@
 package com.simpleeconomy.command;
 
+import com.google.gson.JsonObject;
 import com.simpleeconomy.SimpleEconomy;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -27,7 +28,10 @@ public final class NoticePreferences {
     private static final MethodHandle WANTS =
             find("wants", boolean.class, ServerPlayer.class, String.class, boolean.class);
     private static final MethodHandle SET = find("set", void.class, ServerPlayer.class, String.class, boolean.class);
+    private static final MethodHandle SHOW =
+            find("show", boolean.class, ServerPlayer.class, String.class, String.class);
     private static boolean failureLogged;
+    private static boolean showFailureLogged;
     private static boolean setFailureLogged;
 
     private NoticePreferences() {
@@ -71,6 +75,22 @@ public final class NoticePreferences {
                 SimpleEconomy.LOGGER.warn("Better-UI could not tell which notices a player wants; defaults are used", failure);
             }
             return fallback;
+        }
+    }
+
+    /** True when the player's Better-UI draws this notice, so no other message has to carry the news. */
+    static boolean show(ServerPlayer player, String kind, JsonObject card) {
+        if (SHOW == null) {
+            return false;
+        }
+        try {
+            return (boolean) SHOW.invokeExact(player, kind, card.toString());
+        } catch (Throwable failure) {
+            if (!showFailureLogged) {
+                showFailureLogged = true;
+                SimpleEconomy.LOGGER.warn("Better-UI could not show a notice; chat is used", failure);
+            }
+            return false;
         }
     }
 
